@@ -1,0 +1,8 @@
+<resources>
+    <style name="Base.Arthva" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+    <style name="Theme.Arthva" parent="Base.Arthva"/>
+</resources>

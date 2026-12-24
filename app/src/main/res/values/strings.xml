@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">ArthVa</string>
+    <string name="headline">Money made\nmore mindful.</string>
+    <string name="subtitle">Know where you stand. See what’s ahead.</string>
+    <string name="google">Continue with Google</string>
+    <string name="email">Continue with email</string>
+    <string name="or_label">or</string>
+    <string name="account">Already have an account?</string>
+    <string name="login">Log in</string>
+    <string name="terms">Terms of Service</string>
+    <string name="privacy">Privacy Policy</string>
+    <string name="unavailable">%1$s isn’t available in this preview.</string>
+</resources>
