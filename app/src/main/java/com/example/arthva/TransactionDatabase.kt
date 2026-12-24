@@ -170,10 +170,52 @@ class TransactionStore(private val db: TransactionDatabase, val owner: String) {
         check(dao.update(seal(replacement)) == 1)
     }
 
+    suspend fun applyMerchantCategories(updates: Map<String, Category>): Int = db.withTransaction {
+        if (updates.isEmpty()) return@withTransaction 0
+        val normalized = updates.mapKeys { MerchantMemory.normalizeKey(it.key) }
+        var count = 0
+        dao.rows(owner).forEach { stored ->
+            val p = unseal(stored)
+            if (!p.credit && p.category == Category.Other) {
+                val target = normalized[MerchantMemory.normalizeKey(p.label)]
+                if (target != null && target != Category.Other && target != Category.Income) {
+                    if (dao.update(seal(p.copy(category = target))) == 1) count++
+                }
+            }
+        }
+        count
+    }
+
+    suspend fun seedDemo(entries: List<Payment>) = db.withTransaction {
+        entries.forEach { dao.insert(seal(it)) }
+    }
+
     suspend fun remove(id: String) = db.withTransaction {
         val prior = unseal(checkNotNull(dao.row(owner, id)))
         require(prior.manual)
         check(dao.delete(owner, id) == 1)
+    }
+
+    suspend fun importStatement(entries: List<Payment>): Int = db.withTransaction {
+        var added = 0
+        val cache = mutableMapOf<Long, MutableList<Payment>>()
+        for (event in entries) {
+            require(!event.manual && event.amount != 0L && event.label.isNotBlank())
+            val candidates = cache.getOrPut(event.amount) {
+                dao.candidates(owner, tag(event)).map(::unseal).toMutableList()
+            }
+            val match = matchAlert(candidates, event)
+            if (match.row == null) {
+                val saved = event.copy(review = emptySet())
+                if (dao.insert(seal(saved)) != -1L) {
+                    candidates.add(saved)
+                    added++
+                }
+            } else {
+                merge(match.row, event)
+            }
+        }
+        added
     }
 
     // Serialize matching and insert on Room's transaction executor, even across concurrent callbacks.
@@ -182,11 +224,16 @@ class TransactionStore(private val db: TransactionDatabase, val owner: String) {
         val match = matchAlert(dao.candidates(owner, tag(event)).map(::unseal), event)
         val old = match.row
         if (old == null) {
-            dao.insert(seal(event.copy(review = match.review)))
+            val inserted = dao.insert(seal(event.copy(review = match.review)))
+            when {
+                inserted == -1L -> "Already stored"
+                match.review.isNotEmpty() -> "Saved for duplicate review"
+                else -> "Inserted in Room"
+            }
         } else {
             merge(old, event)
+            "Matched existing record"
         }
-        Unit
     }
 
     suspend fun resolve(id: String, target: String?) = db.withTransaction {

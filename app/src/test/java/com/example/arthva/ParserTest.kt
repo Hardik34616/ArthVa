@@ -160,4 +160,105 @@ class ParserTest {
             assertNull(parse("Payment successful! ₹125 from Mira O\u200bTP 123456"))
         }
     }
+
+    @Test fun expandedUpiFormats() {
+        fun result(pkg: String, body: String, expected: Long) {
+            val payment = requireNotNull(TransactionParser.notification(pkg, body, time, "alert"))
+            assertEquals(expected, payment.amount)
+            assertEquals("Mira", payment.label)
+        }
+        result("net.one97.paytm", "Money received from Mira INR 1.50", 150)
+        result("com.phonepe.app", "Payment successful! Rs. 2,000.15 to Mira", -200015)
+        result(pkg, "Mira has paid you 300.25 INR", 30025)
+        result("in.org.npci.upiapp", "Sent to Mira ₹45.20", -4520)
+        result(pkg, "GPay: ₹450 sent to you by Mira", 45000)
+        result("net.one97.paytm", "Paytm UPI · ₹180 paid to Mira", -18000)
+        result("com.phonepe.app", "₹99.50 transferred to Mira", -9950)
+        result("com.phonepe.app", "₹320 deposited from Mira", 32000)
+        assertNull(alert("Payment pending Rs. 200 to Mira"))
+        assertNull(alert("Mira requested ₹300"))
+    }
+
+    @Test fun creditsAreNotFlippedByGenericPaymentSuccessfulHeader() {
+        val a = TransactionParser.notification("com.phonepe.app",
+            "Payment successful · ₹500 received from Rahul", time, "c1")!!
+        assertEquals(50000L, a.amount)
+        assertEquals("Rahul", a.label)
+        val b = TransactionParser.notification(pkg,
+            "Payment successful. Money received ₹1,250.50 from Priya", time, "c2")!!
+        assertEquals(125050L, b.amount)
+        assertEquals("Priya", b.label)
+        val c = TransactionParser.notification("net.one97.paytm",
+            "Payment successful! ₹300 credited from Amit", time, "c3")!!
+        assertEquals(30000L, c.amount)
+        assertEquals("Amit", c.label)
+        val d = TransactionParser.notification("com.phonepe.app",
+            "Payment successful! Refund of ₹249 processed from Swiggy", time, "c4")!!
+        assertEquals(24900L, d.amount)
+        assertNull(alert("Refund of ₹249 initiated"))
+        val e = TransactionParser.notification("net.one97.paytm",
+            "Paid ₹500 to Swiggy. Amount credited to Swiggy's account.", time, "d1")!!
+        assertEquals(-50000L, e.amount)
+        assertEquals("Swiggy", e.label)
+        val f = TransactionParser.notification(pkg,
+            "Payment successful | ₹120 paid to Swiggy", time, "d2")!!
+        assertEquals(-12000L, f.amount)
+        assertEquals("Swiggy", f.label)
+    }
+
+    @Test fun handlesRealWorldSuffixesAndCounterpartyCleanup() {
+        val repeat = alert("Paid ₹250 to Swiggy · Pay again")!!
+        assertEquals(-25000L, repeat.amount)
+        assertEquals("Swiggy", repeat.label)
+        val scratch = alert("Paid ₹250 to Zomato. Scratch card unlocked!")!!
+        assertEquals(-25000L, scratch.amount)
+        assertEquals("Zomato", scratch.label)
+        assertNull(alert("You unlocked a ₹50 scratch card"))
+        val pinMerchant = alert("Paid ₹180 to Pin Code Cafe")!!
+        assertEquals(-18000L, pinMerchant.amount)
+        assertEquals("Pin Code Cafe", pinMerchant.label)
+        val done = alert("Payment of ₹199 to Netflix done")!!
+        assertEquals(-19900L, done.amount)
+        assertEquals("Netflix", done.label)
+        val distant = alert("Payment successful on your linked bank account ending with digits for this quick transfer update now: Paid ₹75 to Chai")!!
+        assertEquals(-7500L, distant.amount)
+        assertEquals("Chai", distant.label)
+        assertEquals("Swiggy", TransactionParser.cleanCounterparty("Swiggy"))
+        assertNull(TransactionParser.cleanCounterparty("Google Pay"))
+        assertNull(TransactionParser.cleanCounterparty("Payment successful"))
+        assertNull(TransactionParser.cleanCounterparty("Money received"))
+        assertNull(TransactionParser.cleanCounterparty("Paid ₹250"))
+    }
+
+    @Test fun handlesAddedToBankDisclaimersAndPaymentComplete() {
+        val added = TransactionParser.notification("net.one97.paytm",
+            "₹500 added to your Bank of India - 2294 from Rahul", time, "a1")!!
+        assertEquals(50000L, added.amount)
+        assertEquals("Rahul", added.label)
+        assertEquals("2294", added.account)
+        val addedPrefix = TransactionParser.notification("net.one97.paytm",
+            "Added ₹250 to your account from Mira", time, "a2")!!
+        assertEquals(25000L, addedPrefix.amount)
+        assertEquals("Mira", addedPrefix.label)
+        assertNull(TransactionParser.notification("net.one97.paytm",
+            "Added ₹500 to your UPI Lite", time, "a3"))
+        val sentDeposited = TransactionParser.notification("net.one97.paytm",
+            "Pushkar sent ₹1 Deposited in your Bank of India - 2294", time, "a4")!!
+        assertEquals(100L, sentDeposited.amount)
+        assertEquals("Pushkar", sentDeposited.label)
+        val disclaimer = TransactionParser.notification("com.phonepe.app",
+            "Paid ₹200 to Swiggy. If not paid by you, call bank.", time, "a5")!!
+        assertEquals(-20000L, disclaimer.amount)
+        assertEquals("Swiggy", disclaimer.label)
+        val complete = TransactionParser.notification(pkg,
+            "Payment complete! ₹120 to Swiggy", time, "a6")!!
+        assertEquals(-12000L, complete.amount)
+        assertEquals("Swiggy", complete.label)
+        val verified = TransactionParser.notification("net.one97.paytm",
+            "Paid ₹150 to Zomato via UPI authentication", time, "a7")!!
+        assertEquals(-15000L, verified.amount)
+        assertEquals("Zomato", verified.label)
+        assertTrue(isSystemRedacted("Sensitive notification content hidden"))
+        assertFalse(isSystemRedacted("Paid ₹150 to Zomato"))
+    }
 }

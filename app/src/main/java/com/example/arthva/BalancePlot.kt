@@ -37,9 +37,17 @@ import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.input.pointer.pointerInput
 
 @Composable
-internal fun BalancePlot(values: List<Long>, start: LocalDate, reference: List<Long>? = null,
-                         hidden: Boolean = false, height: Int = 130) {
-    val range = values + reference.orEmpty()
+internal fun BalancePlot(
+    values: List<Long>,
+    start: LocalDate,
+    reference: List<Long>? = null,
+    hidden: Boolean = false,
+    height: Int = 130,
+    bandLow: List<Long>? = null,
+    bandHigh: List<Long>? = null,
+    secondaryReference: List<Long>? = null
+) {
+    val range = values + reference.orEmpty() + bandLow.orEmpty() + bandHigh.orEmpty() + secondaryReference.orEmpty()
     val low = range.min()
     val high = range.max()
     var selected by remember(values, start) { mutableIntStateOf(-1) }
@@ -72,7 +80,8 @@ internal fun BalancePlot(values: List<Long>, start: LocalDate, reference: List<L
                 val edge = 6.dp.toPx()
                 val top = 16.dp.toPx()
                 val base = size.height - 9.dp.toPx()
-                fun x(i: Int) = edge + (size.width - edge * 2) * i / values.lastIndex
+                val lastIdx = values.lastIndex.coerceAtLeast(1)
+                fun x(i: Int) = edge + (size.width - edge * 2) * i / lastIdx
                 fun y(number: Long): Float {
                     val fraction = if (high == low) .5f else (number - low).toFloat() / (high - low)
                     return base - (base - top) * (.5f + (fraction - .5f) * reveal.value)
@@ -89,6 +98,22 @@ internal fun BalancePlot(values: List<Long>, start: LocalDate, reference: List<L
                         cubicTo(middle, y(series[i - 1]), middle, y(series[i]), x(i), y(series[i]))
                     }
                 }
+                if (bandLow != null && bandHigh != null && bandLow.size == values.size && bandHigh.size == values.size) {
+                    val band = Path().apply {
+                        moveTo(x(0), y(bandHigh.first()))
+                        for (i in 1..bandHigh.lastIndex) {
+                            val middle = (x(i - 1) + x(i)) / 2
+                            cubicTo(middle, y(bandHigh[i - 1]), middle, y(bandHigh[i]), x(i), y(bandHigh[i]))
+                        }
+                        for (i in bandLow.lastIndex downTo 1) {
+                            val middle = (x(i) + x(i - 1)) / 2
+                            if (i == bandLow.lastIndex) lineTo(x(i), y(bandLow[i]))
+                            cubicTo(middle, y(bandLow[i]), middle, y(bandLow[i - 1]), x(i - 1), y(bandLow[i - 1]))
+                        }
+                        close()
+                    }
+                    drawPath(band, Color(0x2200865F))
+                }
                 val active = curve(values)
                 val shade = Path().apply {
                     addPath(active)
@@ -99,6 +124,8 @@ internal fun BalancePlot(values: List<Long>, start: LocalDate, reference: List<L
                 drawPath(shade, Brush.verticalGradient(listOf(Color(0x5543D69E), Color(0x0239CA91)), top, size.height))
                 if (reference != null) drawPath(curve(reference), Color(0xFF91979F),
                     style = Stroke(1.8.dp.toPx(), pathEffect = dash))
+                if (secondaryReference != null) drawPath(curve(secondaryReference), Coral,
+                    style = Stroke(1.8.dp.toPx(), pathEffect = dash))
                 drawPath(active, Jade, style = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                 val point = Offset(x(focus), y(values[focus]))
                 if (selected >= 0) drawLine(Jade, point, Offset(point.x, size.height), 1.dp.toPx(), pathEffect = dash)
@@ -107,7 +134,7 @@ internal fun BalancePlot(values: List<Long>, start: LocalDate, reference: List<L
                 drawCircle(Jade, 3.9.dp.toPx(), point)
             }
             if (selected >= 0 && !hidden) {
-                val offset = ((width - 145.dp) * focus / values.lastIndex).coerceAtLeast(0.dp)
+                val offset = ((width - 145.dp) * focus / values.lastIndex.coerceAtLeast(1)).coerceAtLeast(0.dp)
                 val above = values[focus] < low + (high - low) / 2
                 Copy(start.plusDays(focus.toLong()).shortDate() + " · " + values[focus].inr(), 12, Color.White,
                     modifier = Modifier.align(if (above) Alignment.TopStart else Alignment.BottomStart)

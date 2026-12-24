@@ -66,7 +66,7 @@ internal fun ActivityList(engine: FinanceEngine, details: (Payment) -> Unit, go:
 }
 
 @Composable
-internal fun NewPayment(engine: FinanceEngine, existing: Payment?, save: (Payment) -> Unit) {
+internal fun NewPayment(engine: FinanceEngine, existing: Payment?, owner: String? = null, save: (Payment) -> Unit) {
     var credit by rememberSaveable { mutableStateOf(existing?.credit ?: false) }
     var raw by rememberSaveable { mutableStateOf(existing?.let { abs(it.amount).editableRupees() }.orEmpty()) }
     var merchant by rememberSaveable { mutableStateOf(existing?.label.orEmpty()) }
@@ -78,7 +78,7 @@ internal fun NewPayment(engine: FinanceEngine, existing: Payment?, save: (Paymen
     val profile = engine.profile
     val amount = parsePaise(raw)
     val signed = if (credit) amount ?: 0 else -(amount ?: 0L)
-    val category = if (credit) Category.Income else override ?: Category.classify(merchant, false)
+    val category = if (credit) Category.Income else override ?: owner?.let { MerchantMemory.classify(context, it, merchant, false) } ?: Category.classify(merchant, false)
     val validName = merchant.isNotBlank() && merchant.length <= 70
     val validAmount = amount != null && amount in 1..99_999_999_999L
     val canAdjust = profile.balance != null && (existing == null || existing.recordedAt > profile.balanceSince)

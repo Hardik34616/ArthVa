@@ -29,7 +29,7 @@ enum class Goal(val title: String, val icon: Int) {
     Recurring("Manage recurring payments", R.drawable.calendar)
 }
 
-enum class Stage { Occupation, Money, Goals, Tracking, Ready, Dashboard, Profile }
+enum class Stage { Occupation, Money, Goals, Tracking, Ready, Dashboard, Profile, Intelligence }
 
 // All amounts are paise. Unknown and zero are distinct. Expenses exclude commitments.
 data class FinancialProfile(

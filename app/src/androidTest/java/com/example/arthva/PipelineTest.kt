@@ -149,7 +149,9 @@ class PipelineTest {
         compose.onNodeWithContentDescription("Merchant or payee").performTextInput("Zomato")
         compose.onNodeWithText("Save transaction").performScrollTo().performClick()
         awaitText("₹800")
+        compose.waitForIdle()
         compose.onNodeWithText("Zomato").performScrollTo().performClick()
+        awaitText("Edit transaction")
         compose.onNodeWithText("Edit transaction").performClick()
         awaitText("Save changes")
         compose.onNodeWithContentDescription("Enter amount").performTextReplacement("150")
@@ -200,6 +202,7 @@ class PipelineTest {
         val p = parseNotification("net.one97.paytm", notice, now, "n")!!
         store.ingest(p)
         store.ingest(p)
+        assertEquals(100100L, FinancialProfile("Test", balance = 100000L).withLedger(store.snapshot()).balance)
         assertEquals("Pushkar", store.snapshot().single().label)
         assertEquals("2294", store.snapshot().single().account)
         assertEquals("Bank of India", store.snapshot().single().bankName)
@@ -216,5 +219,176 @@ class PipelineTest {
         store.resolve(flagged.id, a.id)
         assertEquals(3, store.snapshot().size)
         assertEquals(24000L, base.withLedger(store.snapshot()).balance)
+    }
+
+    @Test fun expandedAlertUpdatesAndPrivateDiagnostics() {
+        val pkg = "com.google.android.apps.nbu.paisa.user"
+        val notice = Notification().apply {
+            extras = Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE, "Google Pay")
+                putCharSequence(Notification.EXTRA_TEXT, "Mira sent you ₹1…")
+                putCharSequence(Notification.EXTRA_BIG_TEXT, "Mira sent you ₹125.50")
+                putCharSequenceArray(Notification.EXTRA_TEXT_LINES, arrayOf("UPI ref 123456789011"))
+            }
+        }
+        var report = ""
+        val parsed = parseNotification(pkg, notice, now, "key") { report = it }!!
+        assertEquals(12550L, parsed.amount)
+        assertEquals("123456789011", parsed.reference)
+        assertFalse(report.contains("Mira") || report.any(Char::isDigit))
+        notice.extras.putCharSequence(Notification.EXTRA_TEXT, "Pending")
+        assertNull(parseNotification(pkg, notice, now, "key"))
+        notice.extras.putCharSequence(Notification.EXTRA_TEXT, "OTP 123456")
+        assertNull(parseNotification(pkg, notice, now, "key") { fail() })
+    }
+
+    @Test fun splitTitleBodyMessagingStyleAndRejectSafety() {
+        val gpay = "com.google.android.apps.nbu.paisa.user"
+        // Merchant name in title, verb+amount in text.
+        val merchantInTitle = Notification().apply {
+            extras = Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE, "Swiggy")
+                putCharSequence(Notification.EXTRA_TEXT, "Paid ₹249.00")
+            }
+        }
+        val p1 = parseNotification(gpay, merchantInTitle, now, "m1")!!
+        assertEquals(-24900L, p1.amount)
+        assertEquals("Swiggy", p1.label)
+        assertEquals(Category.Food, p1.category)
+
+        // Status title with body-first phrasing.
+        val splitBody = Notification().apply {
+            extras = Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE, "Money Sent")
+                putCharSequence(Notification.EXTRA_TEXT, "You paid Rahul ₹250")
+            }
+        }
+        val p2 = parseNotification("com.phonepe.app", splitBody, now, "m2")!!
+        assertEquals(-25000L, p2.amount)
+        assertEquals("Rahul", p2.label)
+
+        // Credit with generic "Payment successful" title.
+        val creditSplit = Notification().apply {
+            extras = Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE, "Payment successful")
+                putCharSequence(Notification.EXTRA_TEXT, "₹750 received from Rahul")
+            }
+        }
+        val p3 = parseNotification("net.one97.paytm", creditSplit, now, "m3")!!
+        assertEquals(75000L, p3.amount)
+        assertEquals("Rahul", p3.label)
+
+        // BigText containing ordinary text without ellipsis still extracts bank/account/ref.
+        val big = Notification().apply {
+            extras = Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE, "Payment successful")
+                putCharSequence(Notification.EXTRA_TEXT, "Paid ₹500 to Swiggy")
+                putCharSequence(Notification.EXTRA_BIG_TEXT, "Paid ₹500 to Swiggy from HDFC Bank ••••1234. UPI Ref 123456789012.")
+            }
+        }
+        val p4 = parseNotification("com.phonepe.app", big, now, "m4")!!
+        assertEquals(-50000L, p4.amount)
+        assertEquals("Swiggy", p4.label)
+        assertEquals("HDFC Bank", p4.bankName)
+        assertEquals("1234", p4.account)
+        assertEquals("123456789012", p4.reference)
+
+        // MessagingStyle notification with sender in message bundle.
+        val msgBundle = Bundle().apply {
+            putCharSequence("sender", "Mira")
+            putCharSequence("text", "Sent you ₹150")
+        }
+        val messaging = Notification().apply {
+            extras = Bundle().apply {
+                putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf(msgBundle))
+            }
+        }
+        val p5 = parseNotification(gpay, messaging, now, "m5")!!
+        assertEquals(15000L, p5.amount)
+        assertEquals("Mira", p5.label)
+
+        // Reject keywords in title MUST still reject a body that looks like a payment.
+        val failedTitle = Notification().apply {
+            extras = Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE, "Payment failed")
+                putCharSequence(Notification.EXTRA_TEXT, "You paid ₹500 to Swiggy")
+            }
+        }
+        assertNull(parseNotification(gpay, failedTitle, now, "m6"))
+
+        // Merchant containing "Pin" is not treated as a UPI/ATM PIN.
+        val pinCafe = Notification().apply {
+            extras = Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE, "Pin Code Cafe")
+                putCharSequence(Notification.EXTRA_TEXT, "Paid ₹180")
+            }
+        }
+        val p7 = parseNotification(gpay, pinCafe, now, "m7")!!
+        assertEquals(-18000L, p7.amount)
+        assertEquals("Pin Code Cafe", p7.label)
+
+        // Android 15/16 redacted sensitive notification is detected explicitly.
+        var sawRedacted = false
+        var report = ""
+        val redacted = Notification().apply {
+            extras = Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE, "Paytm")
+                putCharSequence(Notification.EXTRA_TEXT, "Sensitive notification content hidden")
+            }
+        }
+        assertNull(parseNotification("net.one97.paytm", redacted, now, "m8",
+            onRedacted = { sawRedacted = true }, report = { report = it }))
+        assertTrue(sawRedacted)
+        assertTrue(report.contains("Redacted by Android"))
+    }
+
+    @Test fun pullToRefreshUpdatesDashboardBalance() {
+        val base = FinancialProfile("ArthVa Test", balance = 100000L, resumeAt = Stage.Dashboard)
+        runBlocking { withContext(Dispatchers.Main) { model.bindTransactions(store) } }
+        compose.setContent {
+            val rows = model.transactions.collectAsState().value
+            ArthvaTheme { Dashboard(base.withLedger(rows), model) }
+        }
+        awaitText("₹1,000")
+        val credit = parseNotification("net.one97.paytm", Notification().apply {
+            extras = Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE, "Payment successful")
+                putCharSequence(Notification.EXTRA_TEXT, "₹250 received from Rahul")
+            }
+        }, now + 50, "pull-credit")!!
+        runBlocking { store.ingest(credit) }
+        compose.onRoot().performTouchInput { swipeDown(startY = height * 0.25f, endY = height * 0.85f) }
+        awaitText("₹1,250")
+        awaitText("Rahul")
+    }
+
+    @Test fun statementImportDeduplicatesAndUpdatesUi() {
+        val csv = """
+            HDFC Bank Statement
+            Account No: XX2345
+            Date,Narration,Ref No,Debit,Credit,Balance
+            24/12/2026,UPI/DR/435911112222/SWIGGY/YESB,435911112222,450.00,,9550.00
+            24/12/2026,UPI/DR/435911112222/SWIGGY/YESB,435911112222,450.00,,9550.00
+            24/12/2026,NEFT CR-SALARY,9988776655,0.00,1000.00,10550.00
+        """.trimIndent()
+        val parsed = StatementParser.parseCsv(csv, "hdfc.csv", LocalDate.of(2026, 12, 24))
+        assertEquals(3, parsed.rows.size)
+        runBlocking {
+            val added = store.importStatement(parsed.rows.map { it.copy(recordedAt = now + 10L, adjusted = true) })
+            assertEquals(2, added) // Duplicate Swiggy reference merged cleanly.
+            val again = store.importStatement(parsed.rows.map { it.copy(recordedAt = now + 20L, adjusted = true) })
+            assertEquals(0, again)
+        }
+        val base = FinancialProfile("ArthVa Test", balance = 1000000L, balanceSince = now, resumeAt = Stage.Dashboard)
+        runBlocking { withContext(Dispatchers.Main) { model.bindTransactions(store) } }
+        compose.setContent {
+            val rows = model.transactions.collectAsState().value
+            ArthvaTheme { Dashboard(base.withLedger(rows), model) }
+        }
+        awaitText("₹10,550")
+        compose.onNodeWithContentDescription("Add transaction").performClick()
+        awaitText("Upload statement")
+        compose.onNodeWithText("Upload statement").performClick()
+        awaitText("Choose statement file")
     }
 }

@@ -103,6 +103,7 @@ fun ProfileFlow(model: ProfileViewModel) {
                     Stage.Ready -> Completion(profile, save)
                     Stage.Dashboard -> Unit
                     Stage.Profile -> ProfileDetails(profile, model)
+                    Stage.Intelligence -> ArthuIntelligenceScreen(model)
                 }
             }
         }
@@ -188,7 +189,13 @@ private fun ColumnScope.ProfileDetails(profile: FinancialProfile, model: Profile
         Triple(Stage.Occupation, "Occupation", profile.occupation.orEmpty()),
         Triple(Stage.Money, "Financial starting point", "Income, balance, expenses and EMIs"),
         Triple(Stage.Goals, "Financial goals", profile.goals.joinToString { it.title }),
-        Triple(Stage.Tracking, "Smart tracking", "Manage device permissions")
+        Triple(Stage.Tracking, "Smart tracking", "Manage device permissions"),
+        Triple(
+            Stage.Intelligence,
+            "ArthVa Intelligence",
+            if (model.aiSettings.isReady()) "Cloud AI active · ${model.aiSettings.preferred.shortTitle}"
+            else "Groq, Google AI & OpenRouter keys, voice language"
+        )
     ).forEach { (destination, title, subtitle) ->
         Row(Modifier.fillMaxWidth().clickable { model.navigate(destination) }.padding(vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically) {

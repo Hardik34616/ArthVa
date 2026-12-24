@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.example.arthva.ui.theme.*
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun Tracking(owner: String) {
@@ -98,6 +99,9 @@ internal fun Tracking(owner: String) {
     }
     if (settingsOnly && !sms) Note("Check Permissions in app settings. Some devices restrict SMS access.")
     Spacer(Modifier.height(16.dp))
+    val redactedOwners by NotificationTrace.redactedOwners.collectAsState()
+    val sawRedacted = owner in redactedOwners
+    LaunchedEffect(owner) { NotificationTrace.load(activity, owner) }
     PermissionCard(R.drawable.bell, "Payment notifications",
         when {
             notifications -> (if (connected) "Connected to " else "Waiting for Android to connect to ") +
@@ -105,6 +109,37 @@ internal fun Tracking(owner: String) {
             granted && choices.isEmpty() -> "Android access is on. Select payment apps to start tracking."
             else -> "Choose Google Pay, PhonePe, Paytm or other apps, then allow notification access."
         }, notifications, false) { managing = true }
+    if (sawRedacted) {
+        Note("Android hid a recent notification as sensitive content. Third-party apps cannot bypass Android 15+ sensitive-notification protection. Check Android Settings → Notifications (disable Enhanced notifications / hiding sensitive content if offered), or keep Banking SMS enabled.", true)
+    }
+    if (activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+        var diagnostics by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        TextButton({ diagnostics = true }) { Text("Notification diagnostics") }
+        if (diagnostics) {
+            val entries by NotificationTrace.entries.collectAsState()
+            AlertDialog(onDismissRequest = { diagnostics = false }, containerColor = Color.White,
+                title = { Text("Notification diagnostics", fontFamily = GoogleSans, fontSize = 20.sp) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Note("Android access · " + if (granted) "Granted" else "Denied")
+                        Note("Listener · " + if (connected) "Connected" else "Disconnected")
+                        Note("Profile routing · " + if (notifications) "Active" else "Off")
+                        Note("Approved · " + choices.mapNotNull(TransactionParser.apps::get).joinToString().ifEmpty { "None" })
+                        if (sawRedacted) Note("Android redacted at least one notification (sensitive content hidden).", true)
+                        val rows = entries.filter { it.first == owner }
+                        if (rows.isEmpty()) Note("No eligible alerts this session. Only alerts posted to Android can be read.")
+                        rows.forEach { Note(it.second) }
+                    }
+                }, confirmButton = { TextButton({ diagnostics = false }) { Text("Done") } },
+                dismissButton = {
+                    TextButton({
+                        refresh()
+                        scope.launch { PaymentNotificationService.rescan(activity) }
+                    }) { Text("Check connection") }
+                })
+        }
+    }
     if (managing) {
         PaymentAppPicker(owner, choices, { managing = false }, if (granted) ::openNotificationSettings else null) { picked ->
             choices = picked

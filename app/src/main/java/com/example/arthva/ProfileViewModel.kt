@@ -42,6 +42,25 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
     var restoring by mutableStateOf(true)
         private set
 
+    var aiSettings by mutableStateOf(AiSettings())
+        private set
+    var aiBrief by mutableStateOf<CachedBrief?>(null)
+        private set
+    var aiBriefBusy by mutableStateOf(false)
+        private set
+    var aiCategorizeStatus by mutableStateOf<String?>(null)
+        private set
+    var aiCategorizeBusy by mutableStateOf(false)
+        private set
+    var testingProvider by mutableStateOf<AiProvider?>(null)
+        private set
+    var providerTests by mutableStateOf<Map<AiProvider, ProviderTestResult>>(emptyMap())
+        private set
+    var chatMessages by mutableStateOf<List<ArthuMessage>>(emptyList())
+        private set
+    var chatBusy by mutableStateOf(false)
+        private set
+
 
     fun clearError() { error = null }
 
@@ -246,14 +265,46 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         val initial = withContext(Dispatchers.IO) { repo.open(checkNotNull(active).name, db, oldPassword) }
         bindTransactions(db)
         repository = repo
-        CaptureRoute.login(getApplication(), db.owner)
+        val app = getApplication<Application>()
+        aiSettings = withContext(Dispatchers.IO) { AiSettingsStore.load(app, db.owner) }
+        aiBrief = withContext(Dispatchers.IO) { BriefCache.load(app, db.owner) }
+        withContext(Dispatchers.IO) { MerchantMemory.load(app, db.owner) }
+        chatMessages = emptyList()
+        providerTests = emptyMap()
+        aiCategorizeStatus = null
+        CaptureRoute.login(app, db.owner)
         stage = initial.resumeAt
         profile = initial
         step = AuthStep.Base
     }
 
+    var refreshing by mutableStateOf(false)
+        private set
+
+    fun refreshLedger() {
+        val db = store ?: return
+        if (refreshing || busy) return
+        refreshing = true
+        viewModelScope.launch {
+            val started = android.os.SystemClock.elapsedRealtime()
+            try {
+                PaymentNotificationService.rescan(getApplication())
+                val rows = db.snapshot()
+                if (store === db) observeRows(db, rows)
+                val remaining = 350L - (android.os.SystemClock.elapsedRealtime() - started)
+                if (remaining > 0) kotlinx.coroutines.delay(remaining)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (store === db) error = "Couldn’t refresh activity. Pull down to retry."
+            } finally { refreshing = false }
+        }
+    }
+
     internal suspend fun bindTransactions(db: TransactionStore) {
-        val rows = db.snapshot()
+        observeRows(db, db.snapshot())
+    }
+
+    private fun observeRows(db: TransactionStore, rows: List<Payment>) {
         observation?.cancel()
         this.store = db
         _transactions.value = rows
@@ -286,7 +337,220 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         val db = store ?: return
         perform {
             if (editing) db.edit(payment) else db.add(payment)
+            if (editing && !payment.credit) {
+                withContext(Dispatchers.IO) {
+                    MerchantMemory.remember(getApplication(), db.owner, payment.label, payment.category)
+                }
+            }
             done()
+        }
+    }
+
+    fun saveAiSettings(updated: AiSettings) {
+        val db = store ?: return
+        aiSettings = updated
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { AiSettingsStore.save(getApplication(), db.owner, updated) }
+        }
+    }
+
+    fun testAiProvider(provider: AiProvider, key: String, model: String) {
+        if (testingProvider != null) return
+        testingProvider = provider
+        viewModelScope.launch {
+            try {
+                val res = ArthuLlmClient.testConnection(provider, key, model)
+                providerTests = providerTests + (provider to res)
+            } finally {
+                testingProvider = null
+            }
+        }
+    }
+
+    fun clearChat() {
+        chatMessages = emptyList()
+    }
+
+    fun askArthu(engine: FinanceEngine, question: String) {
+        val trimmed = question.trim()
+        if (trimmed.isEmpty() || chatBusy) return
+        val prior = chatMessages
+        val userMsg = ArthuMessage(fromUser = true, text = trimmed)
+        chatMessages = prior + userMsg
+        chatBusy = true
+        viewModelScope.launch {
+            try {
+                val reply = ArthuLlmClient.chat(aiSettings, engine, prior, trimmed)
+                chatMessages = chatMessages + ArthuMessage(
+                    fromUser = false,
+                    text = reply.text,
+                    providerBadge = reply.providerBadge,
+                    toolsUsed = reply.toolsUsed,
+                    suggestSimulator = reply.suggestSimulator
+                )
+            } catch (_: Exception) {
+                chatMessages = chatMessages + ArthuMessage(
+                    fromUser = false,
+                    text = engine.answer(trimmed),
+                    providerBadge = "Offline fallback"
+                )
+            } finally {
+                chatBusy = false
+            }
+        }
+    }
+
+    fun refreshAiBrief(engine: FinanceEngine) {
+        val db = store ?: return
+        if (aiBriefBusy || !aiSettings.isReady()) return
+        aiBriefBusy = true
+        viewModelScope.launch {
+            try {
+                val brief = ArthuLlmClient.generateBrief(aiSettings, engine)
+                if (brief != null && store === db) {
+                    aiBrief = brief
+                    withContext(Dispatchers.IO) { BriefCache.save(getApplication(), db.owner, brief) }
+                } else {
+                    error = "Couldn’t generate AI brief right now. Check your API key in Profile → ArthVa Intelligence."
+                }
+            } finally {
+                aiBriefBusy = false
+            }
+        }
+    }
+
+    fun categorizeUnknownMerchants() {
+        val db = store ?: return
+        if (aiCategorizeBusy || !aiSettings.isReady()) return
+        val unknowns = _transactions.value
+            .filter { !it.credit && it.category == Category.Other && it.review.isEmpty() }
+            .map { it.label }
+            .distinct()
+        if (unknowns.isEmpty()) {
+            aiCategorizeStatus = "All expenses are already categorized."
+            return
+        }
+        aiCategorizeBusy = true
+        aiCategorizeStatus = null
+        viewModelScope.launch {
+            try {
+                val result = ArthuLlmClient.classifyMerchants(aiSettings, unknowns)
+                if (result == null || store !== db) {
+                    aiCategorizeStatus = "Couldn’t classify merchants right now. Check your API key."
+                    return@launch
+                }
+                val (providerName, mapping) = result
+                val updatedCount = db.applyMerchantCategories(mapping)
+                withContext(Dispatchers.IO) {
+                    MerchantMemory.rememberAll(getApplication(), db.owner, mapping)
+                }
+                aiCategorizeStatus = "Categorized $updatedCount transaction${if (updatedCount == 1) "" else "s"} using $providerName."
+            } finally {
+                aiCategorizeBusy = false
+            }
+        }
+    }
+
+    fun seedDemoData() {
+        val db = store ?: return
+        val original = profile ?: return
+        perform {
+            val today = java.time.LocalDate.now()
+            val zone = java.time.ZoneId.systemDefault()
+            val now = System.currentTimeMillis()
+            fun demoRow(daysAgo: Long, label: String, amountPaise: Long, cat: Category, tag: String): Payment {
+                val d = today.minusDays(daysAgo)
+                val ts = d.atTime(13, 15).atZone(zone).toInstant().toEpochMilli()
+                return Payment(
+                    date = d,
+                    label = label,
+                    amount = amountPaise,
+                    category = cat,
+                    id = "demo-$tag-$daysAgo",
+                    recordedAt = now - 10_000L,
+                    adjusted = false,
+                    reference = "DEMO${daysAgo}${tag.hashCode().let { kotlin.math.abs(it) % 9999 }}",
+                    evidence = mapOf("Demo Statement" to "demo-$tag-$daysAgo"),
+                    receivedAt = ts,
+                    parsedTime = ts
+                )
+            }
+            val entries = buildList {
+                // Monthly salary (3 cycles)
+                listOf(65L, 35L, 5L).forEach { add(demoRow(it, "Acme Corp Salary", 5200000L, Category.Income, "sal")) }
+                // Monthly rent
+                listOf(63L, 33L, 3L).forEach { add(demoRow(it, "Greenwood Rent", -1400000L, Category.Home, "rent")) }
+                // Broadband bill
+                listOf(60L, 30L, 2L).forEach { add(demoRow(it, "Airtel Broadband", -99900L, Category.Bills, "wifi")) }
+                // Netflix price hike (₹499 -> ₹499 -> ₹649)
+                add(demoRow(62L, "Netflix", -49900L, Category.Leisure, "nf"))
+                add(demoRow(32L, "Netflix", -49900L, Category.Leisure, "nf"))
+                add(demoRow(2L, "Netflix", -64900L, Category.Leisure, "nf"))
+                // Regular groceries & travel
+                for (d in 6L..84L step 7L) {
+                    add(demoRow(d, "Blinkit", -68000L - (d % 3) * 9000L, Category.Grocery, "blk"))
+                    add(demoRow(d + 2, "Uber Ride", -26000L - (d % 4) * 4500L, Category.Travel, "ubr"))
+                }
+                // Swiggy weekend spike in last 30 days
+                listOf(55L, 48L, 41L).forEach { add(demoRow(it, "Swiggy", -39000L, Category.Food, "swg")) }
+                listOf(22L, 18L, 14L, 11L, 8L, 5L, 2L, 1L).forEachIndexed { idx, d ->
+                    add(demoRow(d, "Swiggy", -68000L - idx * 4500L, Category.Food, "swg2-$idx"))
+                }
+                // Small-payment leakage under ₹200 in last 7 days
+                listOf(0L, 1L, 2L, 3L, 4L, 5L, 6L).forEachIndexed { idx, d ->
+                    add(demoRow(d, "Tapri Chai", -6000L - (idx % 3) * 2500L, Category.Food, "chai-$idx"))
+                }
+                // Uncategorized merchants (ideal for AI batch categorization!)
+                add(demoRow(4L, "Nykaa Fashion", -185000L, Category.Other, "unk1"))
+                add(demoRow(9L, "Cult Fit Studio", -150000L, Category.Other, "unk2"))
+                add(demoRow(12L, "Zudio Apparel", -129900L, Category.Other, "unk3"))
+                add(demoRow(15L, "1mg Diagnostics", -89000L, Category.Other, "unk4"))
+                // One unusually large expense
+                add(demoRow(7L, "Croma Electronics", -749900L, Category.Shopping, "big1"))
+            }
+            db.seedDemo(entries)
+            val updated = original.copy(
+                ledger = emptyList(),
+                income = 5200000L,
+                expenses = 1600000L,
+                commitments = 1564800L,
+                balance = 4250000L,
+                balanceSince = now,
+                resumeAt = Stage.Dashboard
+            )
+            withContext(Dispatchers.IO) { checkNotNull(repository).save(updated) }
+            profile = updated
+            stage = Stage.Dashboard
+        }
+    }
+
+    fun importStatement(entries: List<Payment>, newBalance: Long?, done: (Int) -> Unit) {
+        val db = store ?: return
+        val original = profile ?: return
+        perform {
+            val now = System.currentTimeMillis()
+            val prepared = entries.map { item ->
+                item.copy(
+                    recordedAt = if (newBalance != null) now else now + 1L,
+                    adjusted = if (newBalance != null) false else item.adjusted
+                )
+            }
+            val added = db.importStatement(prepared)
+            val overrides = prepared.filter { !it.credit && it.category != Category.Other && it.category != Category.classify(it.label, false) }
+                .associate { it.label to it.category }
+            if (overrides.isNotEmpty()) {
+                withContext(Dispatchers.IO) { MerchantMemory.rememberAll(getApplication(), db.owner, overrides) }
+            }
+            if (newBalance != null) {
+                val updated = original.copy(
+                    ledger = emptyList(),
+                    balance = newBalance,
+                    balanceSince = now
+                )
+                withContext(Dispatchers.IO) { checkNotNull(repository).save(updated) }
+                profile = updated
+            }
+            done(added)
         }
     }
 
@@ -336,8 +600,14 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         active = null
         CaptureRoute.logout(getApplication())
         observation?.cancel()
+        store?.let { MerchantMemory.evict(it.owner) }
         store = null
         _transactions.value = emptyList()
+        aiSettings = AiSettings()
+        aiBrief = null
+        chatMessages = emptyList()
+        providerTests = emptyMap()
+        aiCategorizeStatus = null
         repository = null
         profile = null
     }

@@ -39,6 +39,7 @@ internal enum class Destination(val title: String, val icon: Int) {
     Alerts("Alerts", R.drawable.bell), Add("Add transaction", R.drawable.plus)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Dashboard(profile: FinancialProfile, model: ProfileViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -90,17 +91,56 @@ internal fun Dashboard(profile: FinancialProfile, model: ProfileViewModel) {
                     .togetherWith(fadeOut(tween(100)))
             }, label = "Dashboard tab") { screen ->
                 when (screen) {
-                    Destination.Home -> HomeFeed(engine, days, { days = it }, hidden, { hidden = !hidden },
-                        go, ::openPayment)
-                    Destination.Insights -> Insights(engine, days, { days = it }, go)
-                    Destination.History -> ActivityList(engine, ::openPayment, go)
+                    Destination.Home, Destination.History -> {
+                        val pullState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
+                        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                            isRefreshing = model.refreshing,
+                            onRefresh = model::refreshLedger,
+                            state = pullState,
+                            modifier = Modifier.fillMaxSize(),
+                            indicator = {
+                                androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
+                                    modifier = Modifier.align(Alignment.TopCenter),
+                                    isRefreshing = model.refreshing,
+                                    state = pullState,
+                                    containerColor = Color.White,
+                                    color = Emerald
+                                )
+                            }
+                        ) {
+                            if (screen == Destination.Home) HomeFeed(engine, days, { days = it }, hidden,
+                                { hidden = !hidden }, go, ::openPayment)
+                            else ActivityList(engine, ::openPayment, go)
+                        }
+                    }
+                    Destination.Insights -> Insights(engine, days, { days = it }, go, model)
                     Destination.Alerts -> AlertFeed(engine)
                     Destination.Twin -> Simulator(engine)
-                    Destination.Ask -> AskArthu(engine)
+                    Destination.Ask -> AskArthu(engine, model, go)
                     Destination.Add -> {
                         val existing = engine.history.find { it.id == editing }
-                        NewPayment(engine, existing) { payment ->
-                            model.write(payment, existing != null) { back() }
+                        if (existing != null) {
+                            NewPayment(engine, existing, owner) { payment ->
+                                model.write(payment, true) { back() }
+                            }
+                        } else {
+                            var uploadMode by rememberSaveable { mutableStateOf(false) }
+                            Column(Modifier.fillMaxSize()) {
+                                Space(4)
+                                Options(listOf("Manual entry", "Upload statement"), if (uploadMode) 1 else 0) {
+                                    uploadMode = it == 1
+                                }
+                                Space(8)
+                                if (uploadMode) {
+                                    StatementUploadSection(engine, owner) { entries, closing ->
+                                        model.importStatement(entries, closing) { back() }
+                                    }
+                                } else {
+                                    NewPayment(engine, null, owner) { payment ->
+                                        model.write(payment, false) { back() }
+                                    }
+                                }
+                            }
                         }
                     }
                     Destination.Profile -> Unit

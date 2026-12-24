@@ -27,6 +27,11 @@ class MainActivity : ComponentActivity() {
     private val session by viewModels<ProfileViewModel>()
     private val model by viewModels<LaunchViewModel>()
 
+    override fun onResume() {
+        super.onResume()
+        CaptureRoute.reconnect(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // ArthVa keeps a light background even when Android uses dark mode.
