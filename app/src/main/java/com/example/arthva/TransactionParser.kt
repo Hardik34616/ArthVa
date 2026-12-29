@@ -80,12 +80,16 @@ object TransactionParser {
         return parse("$name SMS", text, timestamp, sender)?.let { NotificationFields.enrich(it, text, name) }
     }
 
-    fun notification(pkg: String, text: String, posted: Long, key: String, fullContext: String? = null): Payment? {
-        val name = apps[pkg] ?: return null
+    fun notification(pkg: String, text: String, posted: Long, key: String, fullContext: String? = null, approvedHandler: Boolean = false): Payment? {
+        val name = apps[pkg] ?: if (approvedHandler) "UPI ($pkg)" else return null
         val context = fullContext ?: text
         if (NotificationFields.isIgnored(context)) return null
         val normalized = NotificationFields.normalize(pkg, text) ?: return null
-        val p = parse(name, normalized, posted, key, context) ?: return null
+        val parsed = parse(name, normalized, posted, key, context)
+        val p = if (parsed == null || (parsed.genericLabel && UpiClassifier.directional(normalized))) {
+            UpiClassifier.canonical(normalized)?.let { parse(name, it, posted, key, context) } ?: parsed
+        } else parsed
+        if (p == null) return null
         val identity = MessageDigest.getInstance("SHA-256").digest("$pkg|$key".toByteArray())
             .joinToString("") { "%02x".format(it) }
         return NotificationFields.enrich(p, context).copy(notificationIds = setOf(identity))

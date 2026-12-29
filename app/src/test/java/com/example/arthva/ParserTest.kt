@@ -261,4 +261,16 @@ class ParserTest {
         assertTrue(isSystemRedacted("Sensitive notification content hidden"))
         assertFalse(isSystemRedacted("Paid ₹150 to Zomato"))
     }
+
+    @Test fun localModelRequiresSettlementAndUserApprovedSource() {
+        val incoming = "Incoming UPI transfer completed ₹1,250.75 from Mira"
+        val outgoing = "Outgoing UPI transfer settled INR 250.50 to Mira"
+        assertEquals(125075L, alert(incoming)!!.amount)
+        assertEquals(-25050L, alert(outgoing)!!.amount)
+        assertNull(alert("Inward transfer pending ₹500"))
+        assertNull(alert("Inward transfer completed ₹200 OTP 123456"))
+        assertNull(alert("Outgoing UPI transfer settled ₹100 ₹200"))
+        assertNull(TransactionParser.notification("other.app", incoming, time, "a"))
+        assertEquals(125075L, TransactionParser.notification("additional.upi", incoming, time, "a", approvedHandler = true)!!.amount)
+    }
 }

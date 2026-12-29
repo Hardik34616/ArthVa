@@ -147,7 +147,10 @@ class PipelineTest {
         awaitText("Save transaction")
         compose.onNodeWithContentDescription("Enter amount").performTextInput("200")
         compose.onNodeWithContentDescription("Merchant or payee").performTextInput("Zomato")
-        compose.onNodeWithText("Save transaction").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Merchant or payee").performImeAction()
+        compose.onNodeWithText("Save transaction").assertIsEnabled().assertIsDisplayed().performClick()
+        compose.waitUntil(10000) { model.transactions.value.singleOrNull()?.amount == -20000L }
+        awaitText("Recent activity")
         awaitText("₹800")
         compose.waitForIdle()
         compose.onNodeWithText("Zomato").performScrollTo().performClick()
@@ -155,7 +158,10 @@ class PipelineTest {
         compose.onNodeWithText("Edit transaction").performClick()
         awaitText("Save changes")
         compose.onNodeWithContentDescription("Enter amount").performTextReplacement("150")
-        compose.onNodeWithText("Save changes").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Enter amount").performImeAction()
+        compose.onNodeWithText("Save changes").assertIsEnabled().assertIsDisplayed().performClick()
+        compose.waitUntil(10000) { model.transactions.value.singleOrNull()?.amount == -15000L }
+        awaitText("Recent activity")
         awaitText("₹850")
         compose.onNodeWithText("Zomato").performScrollTo().performClick()
         compose.onNodeWithText("Delete").performClick()

@@ -25,9 +25,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -75,22 +72,22 @@ internal fun Insights(
 
         // 1. AI Personalized Brief Card
         if (model != null) {
-            Panel(tint = Color(0xFFE7F7EF), pad = 16) {
+            Column(Modifier.fillMaxWidth().padding(3.dp).aiFrame(busy = model.aiBriefBusy || model.aiCategorizeBusy).padding(17.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Glyph(R.drawable.spark, Forest, 19)
-                    Copy("Arthu’s AI Brief", 16, Forest, FontWeight.Medium, Modifier.weight(1f).padding(start = 7.dp))
+                    Glyph(R.drawable.spark, AiEmerald, 22)
+                    Copy("Arthu’s AI brief", 18, DarkInk, FontWeight.Medium, Modifier.weight(1f).padding(start = 7.dp))
                     if (aiReady) {
                         val badge = model.aiBrief?.providerTitle ?: model.aiSettings.preferred.shortTitle
                         Text(
                             badge,
-                            color = Forest,
+                            color = AiEmerald,
                             fontFamily = GoogleSans,
                             fontSize = 11.sp,
-                            modifier = Modifier.background(Color.White, CircleShape).padding(horizontal = 9.dp, vertical = 3.dp)
+                            modifier = Modifier.background(AiMint, CircleShape).padding(horizontal = 9.dp, vertical = 3.dp)
                         )
                     }
                 }
-                Space(6)
+                Space(16)
                 when {
                     !aiReady -> {
                         Copy(
@@ -110,21 +107,29 @@ internal fun Insights(
                         }
                     }
                     model.aiBrief != null -> {
-                        AiText(model.aiBrief!!.text, 14, DarkInk)
+                        val brief = checkNotNull(model.aiBrief)
+                        AiText(brief.text, brief = true, language = model.aiSettings.language)
+                        Space(16)
+                        HorizontalDivider(color = AiMint)
+                        if (brief.fingerprint != ArthuLlmClient.briefFingerprint(engine, model.aiSettings.language)) {
+                            Space(8)
+                            Copy("Your data has changed. Refresh for an updated brief.", 13, Slate)
+                        }
                         Space(6)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             TextButton({ model.refreshAiBrief(engine) }, contentPadding = PaddingValues(0.dp)) {
-                                Copy("Refresh brief", 13, Forest, FontWeight.Medium)
+                                Glyph(R.drawable.spark, AiEmerald, 16)
+                                Spacer(Modifier.width(6.dp))
+                                Copy("Refresh brief", 14, AiEmerald, FontWeight.Medium)
                             }
                             if (unknownCount > 0) {
-                                Spacer(Modifier.width(12.dp))
                                 TextButton(
                                     { model.categorizeUnknownMerchants() },
                                     enabled = !model.aiCategorizeBusy,
                                     contentPadding = PaddingValues(0.dp)
                                 ) {
                                     Copy(
-                                        if (model.aiCategorizeBusy) "Tagging…" else "AI tag $unknownCount unknown",
+                                        if (model.aiCategorizeBusy) "Tagging…" else "Categorize $unknownCount",
                                         13, Forest, FontWeight.Medium
                                     )
                                 }
@@ -132,12 +137,12 @@ internal fun Insights(
                         }
                     }
                     else -> {
-                        Copy("Generate a personalized 3-bullet summary from your real balances, bills, and anomalies.", 13, Emerald)
+                        Copy("See where your money went, what changed and one step to take this week.", 15, Slate)
                         Space(8)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Button(
                                 onClick = { model.refreshAiBrief(engine) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color.White),
+                                colors = ButtonDefaults.buttonColors(containerColor = AiEmerald, contentColor = Color.White),
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)
                             ) {
@@ -150,7 +155,7 @@ internal fun Insights(
                                     contentPadding = PaddingValues(0.dp)
                                 ) {
                                     Copy(
-                                        if (model.aiCategorizeBusy) "Tagging…" else "AI tag $unknownCount unknown",
+                                        if (model.aiCategorizeBusy) "Tagging…" else "Categorize $unknownCount",
                                         13, Forest, FontWeight.Medium
                                     )
                                 }
@@ -160,7 +165,7 @@ internal fun Insights(
                 }
                 model.aiCategorizeStatus?.let {
                     Space(4)
-                    Copy(it, 12, Forest)
+                    Copy(it, 12, Slate)
                 }
             }
             Space()
@@ -635,18 +640,18 @@ internal fun AskArthu(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(
+        FlowRow(
             Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 if (aiReady) "${model?.aiSettings?.preferred?.shortTitle} · Live AI" else "Offline engine",
-                color = if (aiReady) AccentGreen else Slate,
+                color = if (aiReady) AiEmerald else Slate,
                 fontFamily = GoogleSans,
                 fontSize = 12.sp,
                 modifier = Modifier.clip(CircleShape)
-                    .background(if (aiReady) Leaf else Mist)
+                    .background(if (aiReady) AiMint else Mist)
                     .clickable { model?.navigate(Stage.Intelligence) }
                     .padding(horizontal = 11.dp, vertical = 5.dp)
             )
@@ -699,7 +704,7 @@ internal fun AskArthu(
                     modifier = Modifier.fillMaxWidth(), align = TextAlign.Center)
                 Space(4)
                 Copy(
-                    if (aiReady) "Arthu uses live local tools on your real data to answer anything accurately."
+                    if (aiReady) "Ask about spending, upcoming bills or plans."
                     else "Offline answers from your entries. Connect a free key in Profile → ArthVa Intelligence for full AI.",
                     14, Slate, modifier = Modifier.fillMaxWidth(), align = TextAlign.Center
                 )
@@ -726,22 +731,22 @@ internal fun AskArthu(
                                 .background(Forest, RoundedCornerShape(19.dp)).padding(14.dp))
                     } else {
                         Column(
-                            Modifier.padding(end = 22.dp)
-                                .background(Leaf, RoundedCornerShape(19.dp))
+                            Modifier.padding(end = 10.dp)
+                                .background(Color(0xFFF1FAF6), RoundedCornerShape(19.dp))
                                 .padding(14.dp)
                         ) {
                             if (msg.providerBadge != null || msg.toolsUsed.isNotEmpty()) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     msg.providerBadge?.let { badge ->
-                                        Copy(badge, 11, Forest, FontWeight.Medium)
+                                        Copy(badge, 12, AiEmerald, FontWeight.Medium)
                                     }
                                     if (msg.toolsUsed.isNotEmpty()) {
-                                        Copy(" · Used: ${msg.toolsUsed.joinToString()}", 11, Slate, lines = 1)
+                                        Copy("  ·  Checked your records", 12, Slate, lines = 1)
                                     }
                                 }
                                 Space(5)
                             }
-                            AiText(msg.text, 15, DarkInk)
+                            AiText(msg.text)
                             if (msg.suggestSimulator && go != null) {
                                 Space(8)
                                 Text(
@@ -775,7 +780,7 @@ internal fun AskArthu(
         Space(6)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f)) {
-                Input(input, if (listening) "Listening…" else "Ask Arthu anything", send = { if (!busy) send(input) }) {
+                Input(input, if (listening) "Listening…" else "Ask Arthu anything", icon = R.drawable.spark, send = { if (!busy) send(input) }) {
                     input = it
                 }
             }
@@ -791,54 +796,10 @@ internal fun AskArthu(
                     }
                 },
                 modifier = Modifier.size(50.dp).semantics { contentDescription = "Voice input" }
-                    .background(if (listening) Coral else Emerald, CircleShape)
+                    .background(if (listening) Coral else AiEmerald, CircleShape)
             ) {
-                Glyph(R.drawable.pulse, Color.White, 22)
+                Glyph(R.drawable.arthu_mic, Color.White, 22)
             }
         }
     }
-}
-
-private val boldSpanRegex = Regex("""\*\*(.+?)\*\*""")
-private val bulletPrefixRegex = Regex("""^(?:[-*])\s+""")
-private val headingPrefixRegex = Regex("""^#{1,6}\s+""")
-
-private fun normalizeAiLine(line: String): String {
-    val trimmed = line.trimStart()
-    val noHeading = headingPrefixRegex.replace(trimmed, "")
-    return bulletPrefixRegex.replace(noHeading, "• ")
-}
-
-private fun formatAiText(raw: String): AnnotatedString = buildAnnotatedString {
-    val lines = raw.replace("\r\n", "\n").split('\n')
-    lines.forEachIndexed { lineIdx, rawLine ->
-        if (lineIdx > 0) append('\n')
-        val line = normalizeAiLine(rawLine)
-        var cursor = 0
-        boldSpanRegex.findAll(line).forEach { match ->
-            append(line.substring(cursor, match.range.first).replace("**", ""))
-            val start = length
-            append(match.groupValues[1].replace("**", ""))
-            addStyle(SpanStyle(fontWeight = FontWeight.Medium), start, length)
-            cursor = match.range.last + 1
-        }
-        append(line.substring(cursor).replace("**", ""))
-    }
-}
-
-private fun stripAiMarkdown(raw: String): String =
-    formatAiText(raw).text
-
-@Composable
-private fun AiText(value: String, size: Int = 15, color: Color = DarkInk, modifier: Modifier = Modifier) {
-    val formatted = remember(value) { formatAiText(value) }
-    Text(
-        text = formatted,
-        modifier = modifier,
-        color = color,
-        fontSize = size.sp,
-        fontFamily = GoogleSans,
-        letterSpacing = (-.12f).sp,
-        lineHeight = (size * 1.34f).sp
-    )
 }

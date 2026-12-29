@@ -52,10 +52,6 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var aiCategorizeBusy by mutableStateOf(false)
         private set
-    var testingProvider by mutableStateOf<AiProvider?>(null)
-        private set
-    var providerTests by mutableStateOf<Map<AiProvider, ProviderTestResult>>(emptyMap())
-        private set
     var chatMessages by mutableStateOf<List<ArthuMessage>>(emptyList())
         private set
     var chatBusy by mutableStateOf(false)
@@ -270,7 +266,6 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         aiBrief = withContext(Dispatchers.IO) { BriefCache.load(app, db.owner) }
         withContext(Dispatchers.IO) { MerchantMemory.load(app, db.owner) }
         chatMessages = emptyList()
-        providerTests = emptyMap()
         aiCategorizeStatus = null
         CaptureRoute.login(app, db.owner)
         stage = initial.resumeAt
@@ -354,26 +349,18 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun testAiProvider(provider: AiProvider, key: String, model: String) {
-        if (testingProvider != null) return
-        testingProvider = provider
-        viewModelScope.launch {
-            try {
-                val res = ArthuLlmClient.testConnection(provider, key, model)
-                providerTests = providerTests + (provider to res)
-            } finally {
-                testingProvider = null
-            }
-        }
-    }
+    private var chatRevision = 0L
 
     fun clearChat() {
+        chatRevision++
+        chatBusy = false
         chatMessages = emptyList()
     }
 
     fun askArthu(engine: FinanceEngine, question: String) {
         val trimmed = question.trim()
         if (trimmed.isEmpty() || chatBusy) return
+        val revision = ++chatRevision
         val prior = chatMessages
         val userMsg = ArthuMessage(fromUser = true, text = trimmed)
         chatMessages = prior + userMsg
@@ -381,6 +368,7 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val reply = ArthuLlmClient.chat(aiSettings, engine, prior, trimmed)
+                if (revision != chatRevision) return@launch
                 chatMessages = chatMessages + ArthuMessage(
                     fromUser = false,
                     text = reply.text,
@@ -389,13 +377,14 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
                     suggestSimulator = reply.suggestSimulator
                 )
             } catch (_: Exception) {
+                if (revision != chatRevision) return@launch
                 chatMessages = chatMessages + ArthuMessage(
                     fromUser = false,
                     text = engine.answer(trimmed),
                     providerBadge = "Offline fallback"
                 )
             } finally {
-                chatBusy = false
+                if (revision == chatRevision) chatBusy = false
             }
         }
     }
@@ -407,14 +396,15 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val brief = ArthuLlmClient.generateBrief(aiSettings, engine)
-                if (brief != null && store === db) {
+                if (store !== db) return@launch
+                if (brief != null) {
                     aiBrief = brief
                     withContext(Dispatchers.IO) { BriefCache.save(getApplication(), db.owner, brief) }
                 } else {
                     error = "Couldn’t generate AI brief right now. Check your API key in Profile → ArthVa Intelligence."
                 }
             } finally {
-                aiBriefBusy = false
+                if (store === db) aiBriefBusy = false
             }
         }
     }
@@ -435,7 +425,8 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val result = ArthuLlmClient.classifyMerchants(aiSettings, unknowns)
-                if (result == null || store !== db) {
+                if (store !== db) return@launch
+                if (result == null) {
                     aiCategorizeStatus = "Couldn’t classify merchants right now. Check your API key."
                     return@launch
                 }
@@ -444,9 +435,10 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) {
                     MerchantMemory.rememberAll(getApplication(), db.owner, mapping)
                 }
+                if (store !== db) return@launch
                 aiCategorizeStatus = "Categorized $updatedCount transaction${if (updatedCount == 1) "" else "s"} using $providerName."
             } finally {
-                aiCategorizeBusy = false
+                if (store === db) aiCategorizeBusy = false
             }
         }
     }
@@ -605,8 +597,9 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         _transactions.value = emptyList()
         aiSettings = AiSettings()
         aiBrief = null
-        chatMessages = emptyList()
-        providerTests = emptyMap()
+        aiBriefBusy = false
+        aiCategorizeBusy = false
+        clearChat()
         aiCategorizeStatus = null
         repository = null
         profile = null

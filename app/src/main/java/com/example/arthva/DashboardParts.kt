@@ -118,8 +118,10 @@ internal fun Input(value: String, hint: String, money: Boolean = false, icon: In
                    send: (() -> Unit)? = null, update: (String) -> Unit) {
     val focus = LocalFocusManager.current
     BasicTextField(value, { if (it.length <= 180) update(if (money) normalizeAmount(it) else it) },
-        Modifier.fillMaxWidth().semantics { contentDescription = hint }.clip(RoundedCornerShape(16.dp))
-            .background(Color.White).border(1.dp, Hairline, RoundedCornerShape(16.dp)),
+        Modifier.fillMaxWidth().semantics { contentDescription = hint }.then(
+            if (send != null) Modifier.padding(3.dp).aiFrame(19)
+            else Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White).border(1.dp, Hairline, RoundedCornerShape(16.dp))
+        ),
         singleLine = true, textStyle = TextStyle(color = DarkInk, fontFamily = GoogleSans, fontSize = 16.sp),
         visualTransformation = if (money && parsePaise(value) != null) IndianCurrency else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(keyboardType = if (money) KeyboardType.Decimal else KeyboardType.Text,
@@ -130,7 +132,7 @@ internal fun Input(value: String, hint: String, money: Boolean = false, icon: In
             Row(Modifier.heightIn(min = 54.dp).padding(start = 15.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (money) Copy("₹", 19, Forest, modifier = Modifier.padding(end = 10.dp))
-                if (icon != null) { Glyph(icon, Slate, 19); Spacer(Modifier.width(10.dp)) }
+                if (icon != null) { Glyph(icon, if (send != null) AiEmerald else Slate, 19); Spacer(Modifier.width(10.dp)) }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) Copy(hint, 15, Slate, lines = 1)
                     inner()
@@ -142,9 +144,9 @@ internal fun Input(value: String, hint: String, money: Boolean = false, icon: In
                 }
                 if (send != null) IconButton(send, enabled = value.isNotBlank(),
                     modifier = Modifier.semantics { contentDescription = "Send" }) {
-                    Box(Modifier.size(38.dp).background(if (value.isBlank()) Mist else Forest, CircleShape),
+                    Box(Modifier.size(38.dp).background(if (value.isBlank()) AiMint else AiEmerald, CircleShape),
                         contentAlignment = Alignment.Center) {
-                        Glyph(R.drawable.arrow, if (value.isBlank()) Slate else Color.White, 21, -90f)
+                        Glyph(R.drawable.arrow, if (value.isBlank()) AiEmerald else Color.White, 21, -90f)
                     }
                 }
             }

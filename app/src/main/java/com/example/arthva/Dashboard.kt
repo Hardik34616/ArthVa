@@ -300,13 +300,13 @@ private fun HomeFeed(engine: FinanceEngine, days: Int, period: (Int) -> Unit, hi
             }
         }
         Space(17)
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xFFE7F7EF))
+        Row(Modifier.fillMaxWidth().padding(3.dp).aiFrame(20).clip(RoundedCornerShape(20.dp))
             .clickable { go(Destination.Alerts) }.padding(horizontal = 15.dp, vertical = 15.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Glyph(R.drawable.spark, Forest, 19)
-                    Copy(if (top.warning && !hidden) top.title else "Arthu’s insight", 16, Forest, FontWeight.Medium, Modifier.padding(start = 7.dp))
+                    Glyph(R.drawable.spark, AiEmerald, 19)
+                    Copy(if (top.warning && !hidden) top.title else "Arthu’s insight", 16, AiEmerald, FontWeight.Medium, Modifier.padding(start = 7.dp))
                 }
                 Space(5)
                 Copy(if (hidden) "Tap to review your alerts." else top.body, 14, Emerald, lines = 3)

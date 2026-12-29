@@ -16,6 +16,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import kotlinx.coroutines.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -45,7 +49,7 @@ internal fun ColumnScope.ArthuIntelligenceScreen(model: ProfileViewModel) {
     )
 
     // Master consent toggle
-    Panel(tint = if (settings.enabled && settings.hasAnyKey()) Leaf else Color.White, pad = 16) {
+    Column(Modifier.fillMaxWidth().padding(3.dp).aiFrame().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 10.dp)) {
                 Copy("Enable Cloud AI", 17, DarkInk, FontWeight.Medium)
@@ -96,8 +100,6 @@ internal fun ColumnScope.ArthuIntelligenceScreen(model: ProfileViewModel) {
             savedKey = settings.keyFor(provider),
             maskedKey = settings.maskedKey(provider),
             savedModel = settings.modelFor(provider),
-            testing = model.testingProvider == provider,
-            testResult = model.providerTests[provider],
             onSave = { newKey, newModel ->
                 val updatedKeys = settings.apiKeys.toMutableMap().apply {
                     if (newKey.isBlank()) remove(provider) else put(provider, newKey.trim())
@@ -108,9 +110,6 @@ internal fun ColumnScope.ArthuIntelligenceScreen(model: ProfileViewModel) {
                 }
                 val autoEnable = settings.enabled || newKey.isNotBlank()
                 model.saveAiSettings(settings.copy(enabled = autoEnable, apiKeys = updatedKeys, models = updatedModels))
-            },
-            onTest = { candidateKey, candidateModel ->
-                model.testAiProvider(provider, candidateKey.ifBlank { settings.keyFor(provider) }, candidateModel)
             },
             onClear = {
                 val updatedKeys = settings.apiKeys.toMutableMap().apply { remove(provider) }
@@ -173,22 +172,54 @@ internal fun ColumnScope.ArthuIntelligenceScreen(model: ProfileViewModel) {
 }
 
 @Composable
-private fun ProviderKeyCard(
+internal fun ProviderKeyCard(
     provider: AiProvider,
     savedKey: String,
     maskedKey: String,
     savedModel: String,
-    testing: Boolean,
-    testResult: ProviderTestResult?,
     onSave: (key: String, model: String) -> Unit,
-    onTest: (key: String, model: String) -> Unit,
-    onClear: () -> Unit
+    onClear: () -> Unit,
+    timeoutMillis: Long = 15_000L,
+    probe: suspend (AiProvider, String, String) -> ProviderTestResult = ArthuLlmClient::testConnection
 ) {
     var keyInput by remember(savedKey) { mutableStateOf(savedKey) }
     var modelInput by remember(savedModel) { mutableStateOf(savedModel) }
     var reveal by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    var testing by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<ProviderTestResult?>(null) }
     val configured = savedKey.isNotEmpty()
     val dirty = keyInput.trim() != savedKey || modelInput.trim().ifEmpty { provider.defaultModel } != savedModel
+
+    fun checkConnection() {
+        if (testing || keyInput.isBlank()) return
+        focus.clearFocus()
+        val key = keyInput.trim()
+        val id = modelInput.trim().ifEmpty { provider.defaultModel }
+        testing = true
+        testResult = null
+        // Await from a sibling coroutine so blocking I/O can't extend the UI deadline.
+        val request = scope.async(Dispatchers.IO) {
+            try {
+                probe(provider, key, id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                ProviderTestResult(false, "Couldn’t test the connection. Try again.")
+            }
+        }
+        scope.launch {
+            try {
+                testResult = withContext(Dispatchers.Default) {
+                    withTimeoutOrNull(timeoutMillis) { request.await() }
+                } ?: ProviderTestResult(false, "No reply yet. Check your connection and retry.")
+            } finally {
+                request.cancel()
+                testing = false
+            }
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -199,8 +230,16 @@ private fun ProviderKeyCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Copy(provider.title, 16, DarkInk, FontWeight.Medium, Modifier.weight(1f))
                 Text(
-                    if (configured) "Saved · $maskedKey" else "Not set",
-                    color = if (configured) AccentGreen else Muted,
+                    when {
+                        testing -> "Testing…"
+                        testResult?.ok == true -> "✓ Connected"
+                        testResult != null -> "Check failed"
+                        dirty -> "Not saved"
+                        configured -> "Saved · $maskedKey"
+                        else -> "Not set"
+                    },
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = when (testResult?.ok) { true -> AccentGreen; false -> Danger; null -> Muted },
                     fontFamily = GoogleSans,
                     fontSize = 12.sp
                 )
@@ -209,7 +248,8 @@ private fun ProviderKeyCard(
             // API key field
             BasicTextField(
                 value = keyInput,
-                onValueChange = { if (it.length <= 260) keyInput = it },
+                onValueChange = { if (it.length <= 260) { keyInput = it; testResult = null } },
+                readOnly = testing,
                 singleLine = true,
                 textStyle = TextStyle(color = DarkInk, fontFamily = GoogleSans, fontSize = 14.sp),
                 cursorBrush = SolidColor(Forest),
@@ -244,7 +284,8 @@ private fun ProviderKeyCard(
             // Model ID field
             BasicTextField(
                 value = modelInput,
-                onValueChange = { if (it.length <= 120) modelInput = it },
+                onValueChange = { if (it.length <= 120) { modelInput = it; testResult = null } },
+                readOnly = testing,
                 singleLine = true,
                 textStyle = TextStyle(color = DarkInk, fontFamily = GoogleSans, fontSize = 13.sp),
                 cursorBrush = SolidColor(Forest),
@@ -271,7 +312,7 @@ private fun ProviderKeyCard(
             ) {
                 Button(
                     onClick = { onSave(keyInput, modelInput) },
-                    enabled = dirty || (keyInput.isNotBlank() && !configured),
+                    enabled = !testing && dirty && keyInput.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color.White),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
@@ -279,18 +320,19 @@ private fun ProviderKeyCard(
                     Text("Save", fontFamily = GoogleSans, fontSize = 14.sp)
                 }
                 OutlinedButton(
-                    onClick = { onTest(keyInput.trim(), modelInput.trim()) },
-                    enabled = !testing && (keyInput.isNotBlank() || configured),
+                    onClick = ::checkConnection,
+                    enabled = !testing && keyInput.isNotBlank(),
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, Color(0xFFACD6C1)),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     if (testing) CircularProgressIndicator(Modifier.size(14.dp), color = AccentGreen, strokeWidth = 2.dp)
-                    else Text("Test", fontFamily = GoogleSans, fontSize = 14.sp, color = AccentGreen)
+                    else Text(if (testResult?.ok == false) "Retry" else "Test", fontFamily = GoogleSans, fontSize = 14.sp, color = AccentGreen)
                 }
                 Spacer(Modifier.weight(1f))
                 if (configured) {
-                    TextButton(onClick = {
+                    TextButton(enabled = !testing, onClick = {
+                        testResult = null
                         keyInput = ""
                         onClear()
                     }) {
@@ -301,7 +343,7 @@ private fun ProviderKeyCard(
 
             testResult?.let { res ->
                 Text(
-                    res.message,
+                    if (res.ok && dirty) "${res.message} · Tap Save to use this key." else res.message,
                     fontFamily = GoogleSans,
                     fontSize = 12.sp,
                     color = if (res.ok) AccentGreen else Danger,

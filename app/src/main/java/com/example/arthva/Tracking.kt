@@ -105,12 +105,12 @@ internal fun Tracking(owner: String) {
     PermissionCard(R.drawable.bell, "Payment notifications",
         when {
             notifications -> (if (connected) "Connected to " else "Waiting for Android to connect to ") +
-                choices.mapNotNull(TransactionParser.apps::get).joinToString() + ". Only alerts in your notification shade are detectable."
+                choices.map { TransactionParser.apps[it] ?: it }.joinToString() + ". Only alerts in your notification shade are detectable."
             granted && choices.isEmpty() -> "Android access is on. Select payment apps to start tracking."
             else -> "Choose Google Pay, PhonePe, Paytm or other apps, then allow notification access."
         }, notifications, false) { managing = true }
     if (sawRedacted) {
-        Note("Android hid a recent notification as sensitive content. Third-party apps cannot bypass Android 15+ sensitive-notification protection. Check Android Settings → Notifications (disable Enhanced notifications / hiding sensitive content if offered), or keep Banking SMS enabled.", true)
+        Note("Android hid the contents of an alert. Keep Banking SMS enabled for an independent payment source.", true)
     }
     if (activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
         var diagnostics by remember { mutableStateOf(false) }
@@ -125,7 +125,7 @@ internal fun Tracking(owner: String) {
                         Note("Android access · " + if (granted) "Granted" else "Denied")
                         Note("Listener · " + if (connected) "Connected" else "Disconnected")
                         Note("Profile routing · " + if (notifications) "Active" else "Off")
-                        Note("Approved · " + choices.mapNotNull(TransactionParser.apps::get).joinToString().ifEmpty { "None" })
+                        Note("Approved · " + choices.map { TransactionParser.apps[it] ?: it }.joinToString().ifEmpty { "None" })
                         if (sawRedacted) Note("Android redacted at least one notification (sensitive content hidden).", true)
                         val rows = entries.filter { it.first == owner }
                         if (rows.isEmpty()) Note("No eligible alerts this session. Only alerts posted to Android can be read.")
@@ -201,20 +201,27 @@ internal fun PaymentAppPicker(owner: String, choices: Set<String>, dismiss: () -
         CaptureRoute.configure(activity, owner, packages)
         saved(packages)
     }
-    var picked by remember(owner) { mutableStateOf(choices) }
+    val apps = remember(activity) { CaptureRoute.paymentApps(activity) }
+    var picked by remember(owner) { mutableStateOf(choices.intersect(apps.keys)) }
     AlertDialog(onDismissRequest = { dismiss() }, containerColor = Color.White,
         title = { Text("Payment apps", fontFamily = GoogleSans) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Note("Choose which apps ArthVa can track. Only new payments that appear in the notification shade can be detected.")
-                TransactionParser.apps.forEach { (pkg, label) ->
+                Note("Arthu checks your notification shade on device. Select trusted apps only. Other apps are filtered by package before reading their text. Hidden alerts can’t be read.")
+                TextButton({ picked = if (picked.size == apps.size) emptySet() else apps.keys.toSet() }) {
+                    Text(if (picked.size == apps.size) "Clear selection" else "Select all payment apps")
+                }
+                apps.forEach { (pkg, label) ->
                     val checked = pkg in picked
                     Row(Modifier.fillMaxWidth().toggleable(checked) {
                         picked = if (checked) picked - pkg else picked + pkg
                     }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked, null)
                         Spacer(Modifier.width(12.dp))
-                        Text(label, fontFamily = GoogleSans)
+                        Column {
+                            Text(label, fontFamily = GoogleSans)
+                            if (!TransactionParser.supported(pkg)) Note(pkg)
+                        }
                     }
                 }
                 if (settings != null) TextButton(settings) { Text("Android notification settings") }

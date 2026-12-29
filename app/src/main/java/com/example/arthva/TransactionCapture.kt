@@ -28,8 +28,17 @@ object CaptureRoute {
     }
 
     const val CONTACTS = "contacts"
+    // Discover additional installed UPI handlers without querying unrelated packages.
+    fun paymentApps(context: Context): Map<String, String> {
+        val manager = context.packageManager
+        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("upi://pay"))
+        val handlers = manager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            .filter { it.activityInfo.exported }
+            .associate { it.activityInfo.packageName to it.loadLabel(manager).toString().take(48) }
+        return TransactionParser.apps + (handlers - TransactionParser.apps.keys)
+    }
     fun approved(context: Context, owner: String) =
-        prefs(context).getStringSet("apps.$owner", emptySet()).orEmpty().intersect(TransactionParser.apps.keys)
+        prefs(context).getStringSet("apps.$owner", emptySet()).orEmpty()
     fun configure(context: Context, owner: String, packages: Set<String>) {
         val current = approved(context, owner)
         prefs(context).edit(commit = true) {
@@ -144,9 +153,10 @@ internal fun isSystemRedacted(text: String): Boolean {
 }
 
 internal fun parseNotification(pkg: String, notification: Notification, time: Long, key: String,
+                               verifiedHandler: Boolean = false,
                                onRedacted: () -> Unit = {},
                                report: (String) -> Unit = {}): Payment? {
-    if (!TransactionParser.supported(pkg) || notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+    if ((!verifiedHandler && !TransactionParser.supported(pkg)) || notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
     val extras = notification.extras ?: return null
     fun field(name: String) = extras.getCharSequence(name)?.toString()?.trim().orEmpty()
     val title = field(Notification.EXTRA_TITLE)
@@ -216,9 +226,9 @@ internal fun parseNotification(pkg: String, notification: Notification, time: Lo
         effectiveTitle.takeIf { it.isNotBlank() }
     ).distinct()
     val payment = if (TransactionParser.rejected(text) || NotificationFields.isIgnored(text)) null else {
-        TransactionParser.notification(pkg, text, time, key)
+        TransactionParser.notification(pkg, text, time, key, approvedHandler = verifiedHandler)
             ?: bodyCandidates.firstNotNullOfOrNull { candidate ->
-                TransactionParser.notification(pkg, candidate, time, key, fullContext = text)
+                TransactionParser.notification(pkg, candidate, time, key, fullContext = text, approvedHandler = verifiedHandler)
             }
     }?.let { parsed ->
         val fallbackLabel = listOf(title, bigTitle, conversationTitle, messageSender)
@@ -270,7 +280,7 @@ internal object NotificationTrace {
     @Synchronized fun record(context: Context, owner: String, pkg: String, result: String) {
         if (!isDebuggable(context) || CaptureRoute.active(context, CaptureRoute.APPS) != owner) return
         val stamp = java.time.LocalTime.now().format(timeFormat)
-        val line = "[$stamp] ${TransactionParser.apps[pkg]} ($pkg) · $result"
+        val line = "[$stamp] ${TransactionParser.apps[pkg] ?: "UPI"} ($pkg) · $result"
         val updated = (listOf(line) + entries.value.filter { it.first == owner }.map { it.second }).take(10)
         entries.value = updated.map { owner to it }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -342,9 +352,11 @@ class PaymentNotificationService : NotificationListenerService() {
 
     private fun prepareJob(sbn: StatusBarNotification, origin: String): (suspend () -> Unit)? {
         val pkg = sbn.packageName
-        if (!TransactionParser.supported(pkg) || sbn.user != android.os.Process.myUserHandle()) return null
+        if (sbn.user != android.os.Process.myUserHandle()) return null
         val owner = CaptureRoute.active(this, CaptureRoute.APPS) ?: return null
         if (pkg !in CaptureRoute.approved(this, owner) || !CaptureRoute.allowed(this, CaptureRoute.APPS)) return null
+        val additional = !TransactionParser.supported(pkg)
+        if (additional && pkg !in CaptureRoute.paymentApps(this)) return null
         if (sbn.postTime < CaptureRoute.since(this, owner, pkg)) {
             NotificationTrace.record(this, owner, pkg, "$origin · Before approval or login")
             return null
@@ -361,12 +373,11 @@ class PaymentNotificationService : NotificationListenerService() {
             var result = ""
             try {
                 val event = parseNotification(pkg, notification, time, key,
+                    verifiedHandler = additional,
                     onRedacted = { NotificationTrace.markRedacted(owner) }) { result = it }
                 if (event != null || result.isNotBlank()) {
                     val status = if (event == null) "Skipped" else capture(app, CaptureRoute.APPS, owner, event, pkg)
                     NotificationTrace.record(app, owner, pkg, "$origin · $result · $status")
-                } else {
-                    NotificationTrace.record(app, owner, pkg, "$origin · Excluded (security/OTP keyword) · Skipped")
                 }
             } catch (_: Exception) {
                 val reason = if (result.isEmpty()) "Unreadable alert" else "$result · Database write failed"

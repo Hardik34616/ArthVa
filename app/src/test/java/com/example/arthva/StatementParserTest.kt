@@ -143,4 +143,34 @@ class StatementParserTest {
         assertNull(StatementParser.parseSignedMoney("-500.00", allowNegative = false))
         assertNull(StatementParser.parseSignedMoney("—", allowNegative = true))
     }
+
+    @Test fun pdfBalancesRecoverBothDirectionsEvenWithNoLabels() {
+        val header = "Opening Balance 1,000.00\n"
+        val rows = listOf("20/12/2026 Riya 300.00 1,300.00", "21/12/2026 Shop 40.00 1,260.00",
+            "22/12/2026 Ali 8.75 1,268.75")
+        for (order in listOf(rows, rows.reversed())) {
+            val result = StatementParser.parsePdfLines(header + order.joinToString("\n"), today = today)
+            assertEquals(listOf(30000L,-4000L,875L), result.rows.sortedBy { it.date }.map { it.amount })
+            assertEquals(126875L, result.closingBalance)
+        }
+    }
+
+    @Test fun pdfSplitColumnsSignedAndTaggedCredits() {
+        val text = """
+            12/12/2026 Mira 0.00 230.55 500.00
+            13/12/2026 Shop 100.00 0.00 400.00
+            14/12/2026 Anya ₹+50.00 450.00
+            15/12/2026 Riya 1,250.25 (Cr) 1,700.25
+            16/12/2026 Paid to Shop 100.00 DR 1,600.25 Cr
+        """.trimIndent()
+        assertEquals(listOf(23055L,-10000L,5000L,125025L,-10000L),
+            StatementParser.parsePdfLines(text, today = today).rows.map { it.amount })
+    }
+
+    @Test fun csvCombinedTypeAndSeparateMoneyColumns() {
+        val csv = "Date,Description,Value Date,Amount,Debit/Credit\n21/12/2026,A,21/12/2026,100,Debited\n22/12/2026,B,22/12/2026,175.50,Credited"
+        assertEquals(listOf(-10000L,17550L), StatementParser.parseCsv(csv, today = today).rows.map { it.amount })
+        val columns = "Date,Description,Money Out,Money In\n21/12/2026,A,5 DR,\n22/12/2026,B,,15 CR"
+        assertEquals(listOf(-500L,1500L), StatementParser.parseCsv(columns, today = today).rows.map { it.amount })
+    }
 }

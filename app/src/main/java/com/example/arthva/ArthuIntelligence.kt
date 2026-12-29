@@ -1,6 +1,7 @@
 package com.example.arthva
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -198,13 +199,19 @@ internal class LlmHttpException(val status: Int, message: String) : IOException(
  */
 internal object ArthuLlmClient {
 
-    private fun postJson(provider: AiProvider, apiKey: String, payload: JSONObject): JSONObject {
-        val conn = URL(provider.endpoint).openConnection() as HttpsURLConnection
+    private fun postJson(provider: AiProvider, apiKey: String, payload: JSONObject, probe: Boolean = false): JSONObject {
+        return requestJson(provider, apiKey, provider.endpoint, payload, probe)
+    }
+
+    private fun requestJson(
+        provider: AiProvider, apiKey: String, endpoint: String, payload: JSONObject?, probe: Boolean
+    ): JSONObject {
+        val conn = URL(endpoint).openConnection() as HttpsURLConnection
         try {
             conn.instanceFollowRedirects = false
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 35_000
+            conn.requestMethod = if (payload == null) "GET" else "POST"
+            conn.connectTimeout = if (probe) 6_000 else 15_000
+            conn.readTimeout = if (probe) 12_000 else 35_000
             conn.useCaches = false
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Authorization", "Bearer $apiKey")
@@ -212,8 +219,10 @@ internal object ArthuLlmClient {
                 conn.setRequestProperty("HTTP-Referer", "https://arthva.local")
                 conn.setRequestProperty("X-Title", "ArthVa")
             }
-            conn.doOutput = true
-            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            if (payload != null) {
+                conn.doOutput = true
+                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            }
 
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
@@ -251,21 +260,42 @@ internal object ArthuLlmClient {
             val cleanModel = model.trim().ifEmpty { provider.defaultModel }
             val start = android.os.SystemClock.elapsedRealtime()
             try {
+                // The free router can queue a generation indefinitely. Check the key directly.
+                if (provider == AiProvider.OpenRouter && cleanModel == provider.defaultModel) {
+                    val response = requestJson(provider, cleanKey, "https://openrouter.ai/api/v1/key", null, probe = true)
+                    val elapsed = android.os.SystemClock.elapsedRealtime() - start
+                    return@withContext if (response.optJSONObject("data")?.optString("label").orEmpty().isNotBlank()) {
+                        ProviderTestResult(true, "API key verified · ${elapsed} ms", elapsed)
+                    } else {
+                        ProviderTestResult(false, "Couldn’t verify the OpenRouter key.", elapsed)
+                    }
+                }
                 val payload = JSONObject()
                     .put("model", cleanModel)
                     .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Reply with OK.")))
                     .put("max_tokens", 128)
                     .put("temperature", 0)
-                val res = postJson(provider, cleanKey, payload)
+                val res = postJson(provider, cleanKey, payload, probe = true)
                 val content = extractContent(res.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message"))
                 val elapsed = android.os.SystemClock.elapsedRealtime() - start
-                if (content != null || res.has("choices")) {
-                    ProviderTestResult(true, "Connected ($cleanModel · ${elapsed}ms)", elapsed)
+                if (content != null) {
+                    ProviderTestResult(true, "Connected · ${elapsed} ms", elapsed)
                 } else {
                     ProviderTestResult(false, "Empty response from ${provider.title}.", elapsed)
                 }
             } catch (e: LlmHttpException) {
-                ProviderTestResult(false, e.message ?: "Request failed (${e.status})")
+                ProviderTestResult(false, when (e.status) {
+                    401, 403 -> "Access denied. Check your API key and model permissions."
+                    402 -> "This model needs available credits."
+                    400, 404 -> "Check the model ID and provider settings."
+                    429 -> "Rate limit reached. Wait a little and retry."
+                    in 500..599 -> "Provider unavailable. Try again shortly."
+                    else -> "Connection failed (HTTP ${e.status})."
+                })
+            } catch (_: java.net.SocketTimeoutException) {
+                ProviderTestResult(false, "Provider timed out. Tap Retry.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 ProviderTestResult(false, "Couldn’t reach ${provider.title}. Check internet and model ID.")
             }
@@ -316,7 +346,7 @@ internal object ArthuLlmClient {
         Rules:
         1. ALWAYS call the provided local tools to fetch real account data before quoting balances, spending, merchants, bills, forecasts, or what-if results.
         2. NEVER invent numbers, transactions, or account details. If a tool returns empty data, say so clearly and suggest adding a transaction or uploading a statement.
-        3. Format INR amounts using ₹ with Indian grouping when helpful. Be concise, personal, and actionable (3-6 sentences or crisp plain bullets starting with "• ").
+        3. Format INR amounts using ₹ with Indian grouping when helpful. Be concise, personal, and actionable (one direct answer followed by at most three short, separate bullets starting with "• ").
         4. Do NOT use Markdown formatting (no **bold**, *italics*, # headings, code fences, or tables). Write clean plain text.
         5. Mention practical risks (cash shortfall, bill price hikes, spending spikes) when relevant.
         6. ${language.instruction}
@@ -424,7 +454,8 @@ internal object ArthuLlmClient {
             if (!settings.isReady()) return@withContext null
             val snapshot = ArthuTools.buildCompactSnapshot(engine)
             val prompt = """
-                Write a concise 3-bullet personalized financial brief for ${engine.profile.name} using ONLY the verified JSON below.
+                Write exactly three separate lines using ONLY the verified JSON below. Each line is one short sentence of at most 24 words.
+                Do not include headings, a greeting or a conclusion. Use at most two relevant figures per line, with ₹ and Indian digit grouping. Never invent missing values.
                 Bullet 1: Cash-flow health & safe-to-spend status.
                 Bullet 2: Biggest spending driver, recurring bill, or anomaly to watch.
                 Bullet 3: One concrete, realistic action for the next 7 days tailored to their occupation and goals.

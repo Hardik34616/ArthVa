@@ -333,6 +333,19 @@ internal fun StatementUploadSection(
                                     onDismissRequest = { categoryIndex = null },
                                     containerColor = Color.White
                                 ) {
+                                    DropdownMenuItem(
+                                        text = { Copy(if (p.credit) "Change to debit" else "Change to credit", 14, Forest, FontWeight.Medium) },
+                                        onClick = {
+                                            val category = Category.classify(p.label, !p.credit)
+                                            val corrected = p.copy(amount = -p.amount, category = category)
+                                            val duplicate = matchAlert(engine.profile.ledger, corrected).row != null
+                                            items = items.toMutableList().apply {
+                                                set(idx, StatementItemState(corrected, duplicate, !duplicate, category))
+                                            }
+                                            categoryIndex = null
+                                        }
+                                    )
+                                    HorizontalDivider(color = Rule)
                                     Category.entries.filter {
                                         if (p.credit) it == Category.Income || it == Category.Contacts
                                         else it != Category.Income

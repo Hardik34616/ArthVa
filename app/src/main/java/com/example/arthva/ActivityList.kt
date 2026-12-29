@@ -85,65 +85,67 @@ internal fun NewPayment(engine: FinanceEngine, existing: Payment?, owner: String
     val prior = if (existing?.adjusted == true) existing.amount else 0L
     val updated = if (canAdjust) profile.balance?.minus(prior)?.plus(if (updateBalance) signed else 0L) else profile.balance
     val inRange = updated == null || updated in -99_999_999_999_999L..99_999_999_999_999L
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Space(8)
-        Copy(if (existing == null) "Record a payment or income on this device." else "Update this manual entry.", 15, Slate)
-        Space(18)
-        Options(listOf("Expense", "Income"), if (credit) 1 else 0) { credit = it == 1 }
-        Space(20)
-        Copy("Amount", 15)
-        Space(7)
-        Input(raw, "Enter amount", money = true) { raw = it }
-        if (raw.isNotEmpty() && !validAmount) Note("Enter a positive amount below ₹1,00,00,00,000 with up to two decimals.", true)
-        Space(16)
-        Copy(if (credit) "Received from" else "Paid to")
-        Space(7)
-        Input(merchant, if (credit) "Employer or sender" else "Merchant or payee") { merchant = it; override = null }
-        if (merchant.length > 70) Note("Use up to 70 characters.", true)
-        Space(14)
-        Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clip(RoundedCornerShape(14.dp)).clickable {
-            DatePickerDialog(context, { _, y, m, d ->
-                date = LocalDate.of(y, m + 1, d)
-                if (existing == null) updateBalance = date == engine.today
-            }, date.year, date.monthValue - 1, date.dayOfMonth).apply {
-                datePicker.maxDate = engine.today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli() - 1
-            }.show()
-        }, verticalAlignment = Alignment.CenterVertically) {
-            Glyph(R.drawable.calendar, Forest)
-            Copy("Date", modifier = Modifier.weight(1f).padding(start = 10.dp))
-            Copy(date.shortDate() + " " + date.year, 15, Forest)
-            Glyph(R.drawable.down, Forest, 18)
-        }
-        Space()
-        Panel(tint = Leaf) {
-            Copy(if (override != null && !credit) "Category" else "Automatic category", 14, Slate)
-            Space(6)
-            Box {
-                Row(Modifier.fillMaxWidth().clickable(enabled = validName && !credit) { choosing = true },
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Copy(if (validName) category.title else "Enter a name to categorize", 17, Forest, FontWeight.Medium,
-                        modifier = Modifier.weight(1f))
-                    if (validName && !credit) Glyph(R.drawable.down, Forest, 17)
-                }
-                CategoryMenu(choosing, { choosing = false }) { override = it }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Space(8)
+            Copy(if (existing == null) "Record a payment or income on this device." else "Update this manual entry.", 15, Slate)
+            Space(18)
+            Options(listOf("Expense", "Income"), if (credit) 1 else 0) { credit = it == 1 }
+            Space(20)
+            Copy("Amount", 15)
+            Space(7)
+            Input(raw, "Enter amount", money = true) { raw = it }
+            if (raw.isNotEmpty() && !validAmount) Note("Enter a positive amount below ₹1,00,00,00,000 with up to two decimals.", true)
+            Space(16)
+            Copy(if (credit) "Received from" else "Paid to")
+            Space(7)
+            Input(merchant, if (credit) "Employer or sender" else "Merchant or payee") { merchant = it; override = null }
+            if (merchant.length > 70) Note("Use up to 70 characters.", true)
+            Space(14)
+            Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clip(RoundedCornerShape(14.dp)).clickable {
+                DatePickerDialog(context, { _, y, m, d ->
+                    date = LocalDate.of(y, m + 1, d)
+                    if (existing == null) updateBalance = date == engine.today
+                }, date.year, date.monthValue - 1, date.dayOfMonth).apply {
+                    datePicker.maxDate = engine.today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli() - 1
+                }.show()
+            }, verticalAlignment = Alignment.CenterVertically) {
+                Glyph(R.drawable.calendar, Forest)
+                Copy("Date", modifier = Modifier.weight(1f).padding(start = 10.dp))
+                Copy(date.shortDate() + " " + date.year, 15, Forest)
+                Glyph(R.drawable.down, Forest, 18)
             }
-        }
-        if (canAdjust) {
             Space()
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Copy("Adjust my available balance", 15, modifier = Modifier.weight(1f))
-                Switch(updateBalance, { updateBalance = it })
+            Panel(tint = Leaf) {
+                Copy(if (override != null && !credit) "Category" else "Automatic category", 14, Slate)
+                Space(6)
+                Box {
+                    Row(Modifier.fillMaxWidth().clickable(enabled = validName && !credit) { choosing = true },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Copy(if (validName) category.title else "Enter a name to categorize", 17, Forest, FontWeight.Medium,
+                            modifier = Modifier.weight(1f))
+                        if (validName && !credit) Glyph(R.drawable.down, Forest, 17)
+                    }
+                    CategoryMenu(choosing, { choosing = false }) { override = it }
+                }
             }
-            if (!inRange) Note("Balance exceeds the supported range.", true)
-            else Stat("Balance after saving", updated.inr())
-        } else Note(if (profile.balance == null) "No starting balance yet. Set one in Profile to track your remaining funds." else "Your last balance update already covers this entry.")
-        Space(18)
+            if (canAdjust) {
+                Space()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Copy("Adjust my available balance", 15, modifier = Modifier.weight(1f))
+                    Switch(updateBalance, { updateBalance = it })
+                }
+                if (!inRange) Note("Balance exceeds the supported range.", true)
+                else Stat("Balance after saving", updated.inr())
+            } else Note(if (profile.balance == null) "No starting balance yet. Set one in Profile to track your remaining funds." else "Your last balance update already covers this entry.")
+            Space(18)
+        }
         Primary(if (existing == null) "Save transaction" else "Save changes", validName && validAmount && inRange) {
             val item = existing ?: Payment(date, merchant.trim(), signed)
             save(item.copy(date = date, label = merchant.trim(), amount = signed, category = category,
                 adjusted = canAdjust && updateBalance))
         }
-        Space()
+        Space(8)
     }
 }
 

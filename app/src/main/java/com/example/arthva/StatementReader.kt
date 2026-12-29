@@ -7,6 +7,7 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
@@ -78,7 +79,7 @@ internal object StatementReader {
             ensurePdfReady(context)
             val text = try {
                 PDDocument.load(ByteArrayInputStream(bytes), password.orEmpty()).use { doc ->
-                    PDFTextStripper().apply { sortByPosition = true }.getText(doc)
+                    StatementTextStripper().getText(doc)
                 }
             } catch (_: InvalidPasswordException) {
                 return@withContext StatementReadResult.NeedsPassword(fileName, wrongPassword = !password.isNullOrEmpty())
@@ -139,4 +140,32 @@ internal object StatementReader {
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "statement"
+}
+
+// PDFTextStripper normally drops empty table cells. Retain the horizontal position
+// of separate transaction columns, particularly for the first row without a prior balance.
+internal class StatementTextStripper : PDFTextStripper() {
+    init { sortByPosition = true }
+    private var debit: Float? = null
+    private var credit: Float? = null
+    private val cell = Regex("""(?:₹|Rs\.?|INR)?\s*[\d,]+\.\d{2}""", RegexOption.IGNORE_CASE)
+    override fun writeString(text: String, positions: MutableList<TextPosition>) {
+        if (positions.isEmpty()) return super.writeString(text, positions)
+        val x = (positions.first().xDirAdj + positions.last().xDirAdj + positions.last().widthDirAdj) / 2f
+        when (text.trim().lowercase().trimEnd('.')) {
+            "debit", "withdrawal", "withdrawals" -> debit = x
+            "credit", "deposit", "deposits" -> credit = x
+        }
+        val dr = debit
+        val cr = credit
+        if (dr != null && cr != null && kotlin.math.abs(dr-cr) > 26f && cell.matches(text.trim())) {
+            val tolerance = kotlin.math.abs(dr-cr) * .44f
+            val marker = when {
+                kotlin.math.abs(x-cr) < tolerance -> " CR"
+                kotlin.math.abs(x-dr) < tolerance -> " DR"
+                else -> ""
+            }
+            super.writeString(text + marker, positions)
+        } else super.writeString(text, positions)
+    }
 }

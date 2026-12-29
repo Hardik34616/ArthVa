@@ -61,7 +61,7 @@ object StatementParser {
         RegexOption.IGNORE_CASE
     )
     private val trailingAmountsRegex = Regex(
-        """(?:^|\s)(?:₹|INR\.?|Rs\.?)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)(?:\s*(CR|DR))?(?=\s|$)""",
+        """(?:^|\s)(?:[+\-−]\s*)?(?:₹|INR|Rs\.?)?\s*[+\-−]?\s*([0-9][0-9,]*(?:\.\d{1,2})?)(?:\s*\(?(CR|DR|CREDIT|DEBIT)\)?\.?)?(?=\s|$)""",
         RegexOption.IGNORE_CASE
     )
     private val upiRefSlashRegex = Regex("""\bUPI/(?:DR|CR|P2M|P2P|REV)/(\d{8,24})/([^/]{2,65})""", RegexOption.IGNORE_CASE)
@@ -182,25 +182,39 @@ object StatementParser {
         val entries = mutableListOf<RawEntry>()
         var skipped = 0
 
+        val descending = blocks.isNotEmpty() && blocks.first().first > blocks.last().first
+        val opening = Regex("""(?i)\bopening\s+balance\s*[:\-]?\s*((?:₹|INR|Rs\.?)?\s*[\d,]+(?:\.\d{1,2})?)""")
+            .find(cleaned)?.groupValues?.get(1)?.let { parseSignedMoney(it, true) }
+        val parsedLines = blocks.map { (_, body) ->
+            val rest = dateTokenRegex.find(body)?.takeIf { it.range.first <= 3 }
+                ?.let { body.substring(it.range.last + 1).trim() } ?: body
+            extractAmountAndBalanceFromLine(rest)
+        }
         blocks.forEachIndexed { idx, (txDate, body) ->
             if (summaryRowRegex.containsMatchIn(body)) return@forEachIndexed
-            // Strip optional second value-date right after txn date.
-            val trimmedBody = dateTokenRegex.find(body)?.takeIf { it.range.first <= 3 }
-                ?.let { body.substring(it.range.last + 1).trim() } ?: body
-
-            val parsed = extractAmountAndBalanceFromLine(trimmedBody)
-            if (parsed == null || parsed.signedAmount == 0L || abs(parsed.signedAmount) > maxAmountPaise) {
-                if (trimmedBody.any(Char::isLetter)) skipped++
+            val parsed = parsedLines[idx]
+            val priorIndex = if (descending) idx + 1 else idx - 1
+            val prior = if (priorIndex in parsedLines.indices) parsedLines[priorIndex]?.balance else opening
+            val delta = if (parsed?.balance != null && prior != null) parsed.balance - prior else null
+            val signed = when {
+                parsed == null -> null
+                parsed.explicit -> parsed.signedAmount
+                delta != null && abs(delta) == abs(parsed.signedAmount) -> delta
+                parsed.inferred -> parsed.signedAmount
+                else -> null
+            }
+            if (parsed == null || signed == null || signed == 0L || abs(signed) > maxAmountPaise) {
+                if (body.any(Char::isLetter)) skipped++
                 return@forEachIndexed
             }
 
             val narration = parsed.narration.trim()
             if (summaryRowRegex.containsMatchIn(narration)) return@forEachIndexed
-            val (label, ref) = cleanNarration(narration, parsed.signedAmount > 0)
+            val (label, ref) = cleanNarration(narration, signed > 0)
             val payment = buildStatementPayment(
                 date = txDate,
                 label = label,
-                signedAmount = parsed.signedAmount,
+                signedAmount = signed,
                 reference = ref,
                 sourceLabel = metadata.sourceLabel,
                 bankName = metadata.bankName,
@@ -433,11 +447,13 @@ object StatementParser {
                 date < 0 && (h == "date" || h.contains("txn date") || h.contains("transaction date") || h.contains("trans date") || h.contains("posting date")) -> date = idx
                 narration < 0 && (h.contains("narration") || h.contains("description") || h.contains("particular") || h.contains("remarks") || h.contains("detail") || h.contains("merchant")) -> narration = idx
                 ref < 0 && (h.contains("chq") || h.contains("ref") || h.contains("utr") || h.contains("txn id") || h.contains("transaction id")) -> ref = idx
-                debit < 0 && (h.contains("withdrawal") || h.contains("debit") || h == "dr" || h.contains("paid out") || h.contains("dr amt")) -> debit = idx
-                credit < 0 && (h.contains("deposit") || h.contains("credit") || h == "cr" || h.contains("paid in") || h.contains("cr amt")) -> credit = idx
+                type < 0 && Regex("""\b(?:dr|cr|debit|credit)\s*[/\\-]\s*(?:dr|cr|debit|credit)\b""").containsMatchIn(h) -> type = idx
+                h.contains("value date") || h == "value dt" -> Unit
+                debit < 0 && (h.contains("withdrawal") || h.contains("debit") || h == "dr" || h.contains("paid out") || h.contains("dr amt") || h.contains("money out") || h.contains("dr amount")) -> debit = idx
+                credit < 0 && (h.contains("deposit") || h.contains("credit") || h == "cr" || h.contains("paid in") || h.contains("cr amt") || h.contains("money in") || h.contains("cr amount")) -> credit = idx
                 balance < 0 && (h.contains("closing bal") || h.contains("balance") || h == "bal") -> balance = idx
                 type < 0 && (h == "type" || h.contains("dr/cr") || h.contains("cr/dr") || h.contains("txn type") || h.contains("transaction type")) -> type = idx
-                amount < 0 && (h.contains("amount") || h == "amt" || h.contains("value")) -> amount = idx
+                amount < 0 && (h.contains("amount") || h == "amt" || h == "value") -> amount = idx
             }
         }
         if (date < 0) date = headers.indexOfFirst { it.contains("date") && !it.contains("value") }
@@ -445,7 +461,7 @@ object StatementParser {
     }
 
     private fun extractSignedAmount(row: List<String>, cols: ColumnMap): Long? {
-        val dr = cols.debit.takeIf { it >= 0 }?.let { parseSignedMoney(row.getOrNull(it).orEmpty(), allowNegative = false) }
+        val dr = cols.debit.takeIf { it >= 0 }?.let { parseSignedMoney(row.getOrNull(it).orEmpty(), allowNegative = true)?.let { amount -> abs(amount) } }
         val cr = cols.credit.takeIf { it >= 0 }?.let { parseSignedMoney(row.getOrNull(it).orEmpty(), allowNegative = false) }
         if (dr != null && dr > 0L && (cr == null || cr == 0L)) return -dr
         if (cr != null && cr > 0L && (dr == null || dr == 0L)) return cr
@@ -455,15 +471,15 @@ object StatementParser {
             val value = parseSignedMoney(rawAmt, allowNegative = true) ?: return null
             val typeStr = cols.type.takeIf { it >= 0 }?.let { row.getOrNull(it).orEmpty().trim().uppercase(Locale.ROOT) }.orEmpty()
             return when {
-                typeStr == "DR" || typeStr == "DEBIT" || typeStr == "D" || typeStr == "OUT" || typeStr == "WITHDRAWAL" -> -abs(value)
-                typeStr == "CR" || typeStr == "CREDIT" || typeStr == "C" || typeStr == "IN" || typeStr == "DEPOSIT" -> abs(value)
+                typeStr in setOf("DEBITED", "SENT", "PAID", "DR.") || typeStr == "DR" || typeStr == "DEBIT" || typeStr == "D" || typeStr == "OUT" || typeStr == "WITHDRAWAL" -> -abs(value)
+                typeStr in setOf("CREDITED", "RECEIVED", "INWARD", "CR.") || typeStr == "CR" || typeStr == "CREDIT" || typeStr == "C" || typeStr == "IN" || typeStr == "DEPOSIT" -> abs(value)
                 else -> value
             }
         }
         return null
     }
 
-    private data class LineMoney(val narration: String, val signedAmount: Long, val balance: Long?)
+    private data class LineMoney(val narration: String, val signedAmount: Long, val balance: Long?, val explicit: Boolean, val inferred: Boolean)
 
     private fun extractAmountAndBalanceFromLine(body: String): LineMoney? {
         val matches = trailingAmountsRegex.findAll(body)
@@ -488,7 +504,7 @@ object StatementParser {
             val num = m.groupValues[1]
             val looksMonetary = num.contains('.') || num.contains(',') || m.groupValues[2].isNotEmpty() ||
                 m.value.contains('₹') || m.value.contains("Rs", true) || m.value.contains("INR", true)
-            if (gap.isEmpty() && looksMonetary) {
+            if (gap.isEmpty() && (looksMonetary || num == "0" || num.length <= 6 && trailing.size < 2)) {
                 trailing.add(0, m)
                 cursor = m.range.first
                 if (trailing.size == 3) break
@@ -499,21 +515,32 @@ object StatementParser {
         if (trailing.isEmpty()) return null
 
         val balanceMatch = if (trailing.size >= 2) trailing.last() else null
-        val amountMatch = if (trailing.size >= 2) trailing[trailing.lastIndex - 1] else trailing.last()
-        val amountAbs = parseSignedMoney(amountMatch.groupValues[1], allowNegative = false)?.takeIf { it > 0 } ?: return null
-        val balance = balanceMatch?.let { parseSignedMoney(it.value.trim(), allowNegative = true) }
+        val money = trailing.dropLast(if (balanceMatch != null) 1 else 0)
+        fun magnitude(m: MatchResult) = parseSignedMoney(m.groupValues[1], false)
+        val split = money.size == 2 && money.count { magnitude(it) == 0L } == 1
+        val amountMatch = if (split) money.first { magnitude(it) != 0L } else money.last()
+        val amountAbs = magnitude(amountMatch)?.takeIf { it > 0 } ?: return null
+        val balance = balanceMatch?.let { parseSignedMoney(it.value.trim(), true) }
             ?.takeIf { abs(it) <= maxBalancePaise }
-
-        val narration = body.substring(0, amountMatch.range.first).trim()
+        val narration = body.substring(0, (if (split) money.first() else amountMatch).range.first)
+            .trim().trimEnd('-', '—').trim()
         val tag = amountMatch.groupValues[2].uppercase(Locale.ROOT)
-        val signed = when {
-            tag == "CR" -> amountAbs
-            tag == "DR" -> -amountAbs
-            Regex("""\b(?:UPI/CR|NEFT[\s/-]*CR|IMPS[\s/-]*CR|BY\s+TRANSFER|CREDIT(?:ED)?|DEPOSIT(?:ED)?|SALARY|REFUND|INTEREST|CASHBACK|REVERSAL)\b""", RegexOption.IGNORE_CASE).containsMatchIn(narration) -> amountAbs
-            Regex("""\b(?:UPI/DR|TO\s+TRANSFER|DEBIT(?:ED)?|WITHDRAWAL|POS|ATM|ACH\s*D|EMI|PAID)\b""", RegexOption.IGNORE_CASE).containsMatchIn(narration) -> -amountAbs
-            else -> -amountAbs
+        val explicit = when {
+            tag in setOf("CR", "CREDIT") -> amountAbs
+            tag in setOf("DR", "DEBIT") -> -amountAbs
+            '+' in amountMatch.value -> amountAbs
+            '-' in amountMatch.value || '−' in amountMatch.value -> -amountAbs
+            split -> if (amountMatch == money.last()) amountAbs else -amountAbs
+            Regex("""(?i)\b(?:UPI|NEFT|IMPS|RTGS)[ /-]+CR\b|\bCR$""").containsMatchIn(narration) -> amountAbs
+            Regex("""(?i)\b(?:UPI|NEFT|IMPS|RTGS)[ /-]+DR\b|\bDR$""").containsMatchIn(narration) -> -amountAbs
+            else -> null
         }
-        return LineMoney(narration, signed, balance)
+        val hint = when {
+            Regex("""(?i)\b(?:BY\s+TRANSFER|CREDIT(?:ED)?|DEPOSIT(?:ED)?|SALARY|REFUND|INTEREST|CASHBACK|REVERSAL|RECEIVED|INWARD|MONEY IN)\b""").containsMatchIn(narration) -> amountAbs
+            Regex("""(?i)\b(?:TO\s+TRANSFER|DEBIT(?:ED)?|WITHDRAWAL|POS|ATM|ACH\s*D|EMI|PAID|SENT|OUTWARD|MONEY OUT)\b""").containsMatchIn(narration) -> -amountAbs
+            else -> null
+        }
+        return LineMoney(narration, explicit ?: hint ?: amountAbs, balance, explicit != null, hint != null)
     }
 
     private fun isPdfHeaderLine(line: String) =
@@ -538,7 +565,9 @@ object StatementParser {
     }
 
     internal fun parseSignedMoney(raw: String, allowNegative: Boolean): Long? {
-        val trimmed = raw.trim()
+        val trimmed = raw.trim().replace(Regex("""(?i)\(?(credit|debit|cr|dr)\)?\.?$""")) {
+            if (it.groupValues[1].startsWith("c", true)) " CR" else " DR"
+        }.replace(Regex("""^(₹|INR|Rs\.?)\s*([+\-−])""", RegexOption.IGNORE_CASE), "$2$1")
         if (trimmed.isEmpty() || trimmed == "-" || trimmed == "—") return null
         val match = amountCellRegex.matchEntire(trimmed) ?: return null
         val signPrefix = match.groupValues[1]
